@@ -6,7 +6,7 @@
 
 ```bash
 sudo apt update
-sudo apt install mpd mpc alsa-utils
+sudo apt install mpd mpc alsa-utils ffmpeg
 ```
 
 오디오 장치가 보이는지 먼저 확인합니다.
@@ -69,9 +69,17 @@ MPD_HOST=127.0.0.1
 MPD_PORT=6600
 MPD_PASSWORD=
 MPD_TIMEOUT_SECONDS=5
+MPD_MAX_VOLUME=70
 ```
 
 서버를 다시 시작하고 관리자 화면 상단에 `MPD Online`이 표시되는지 확인합니다. 연결되지 않으면 `MPD Offline`과 `503` 응답이 표시되며 스케줄 실패는 재생 이력에 기록됩니다.
+
+관리자 화면에서 권한이 확인된 음원을 업로드한 뒤 플레이리스트에 추가합니다.
+`mpc playlist -f '%file%'`에서 UUID 파일명을, `mpc replaygain`에서 곡별 보정 모드를 확인합니다.
+앰프를 낮은 볼륨으로 설정한 상태에서 재생·일시정지·정지와 음량 조절을 확인하세요.
+앱에서 설정하는 볼륨은 기본 70%로 제한됩니다. 장비에 맞춰 상한을 낮출 수 있습니다.
+검증 시간에 MPD를 중지하면 앱이 계속 열리고 재생 기능은 503을 반환하는지,
+MPD를 다시 시작하면 앱 재시작 없이 재생 제어가 복구되는지 확인합니다.
 
 ## 6. fake 모드로 되돌리기
 
