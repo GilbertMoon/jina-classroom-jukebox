@@ -161,6 +161,13 @@ Copy-Item .env.example .env
 - `MPD_TIMEOUT_SECONDS`: 연결·음악 DB 갱신 제한 시간
 - `MPD_MUSIC_ROOT`: MPD의 `music_directory`와 같은 절대 경로
 
+음원을 업로드하는 서버에는 실행 경로에 FFmpeg가 필요합니다. Ubuntu에서는
+`sudo apt install ffmpeg`로 설치할 수 있습니다. 새 업로드는 FFmpeg로 곡별
+ReplayGain 보정값(dB)과 피크를 측정해 파일 태그로 저장합니다. MPD는 곡별
+ReplayGain을 적용합니다. 기존 파일은 자동으로 다시 분석하지 않습니다.
+새 음원은 UUID 기반 파일명으로 저장하고, MPD는 음악 루트를 기준으로 해당
+파일을 읽습니다. 기존 절대 경로도 음악 루트 안에 있으면 계속 재생할 수 있습니다.
+
 ## PostgreSQL 데이터베이스 준비
 
 처음 접하는 경우 [`STEP 03 PostgreSQL·Alembic 안내`](docs/step-03-database.md)를

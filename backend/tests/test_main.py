@@ -816,7 +816,7 @@ def test_admin_can_upload_authorized_audio_for_approved_track(monkeypatch) -> No
         assert track.rights_status == "CONFIRMED"
         assert track.rights_note == "직접 제작한 수업용 음원"
         assert track.media_path is not None
-        media_path = Path(track.media_path)
+        media_path = media_api.get_media_root() / track.media_path
         assert media_path.name == f"{track.id}.mp3"
         assert media_path.read_bytes() == b"test-audio-bytes"
         audit = session.scalar(
@@ -984,6 +984,7 @@ def test_admin_media_library_lists_waiting_and_ready_tracks(monkeypatch) -> None
     assert items["Waiting"]["original_filename"] is None
     assert items["Ready"]["status"] == "READY"
     assert items["Ready"]["original_filename"] == "ready.mp3"
+    assert items["Ready"]["media_filename"] == f"{items['Ready']['track_id']}.mp3"
     assert items["Ready"]["size_bytes"] == 5
     assert items["Ready"]["rights_note"] == "직접 제작"
 
@@ -1451,6 +1452,9 @@ class FakeMpdClient:
     def add(self, uri):
         self.state.setdefault("playlist", []).append(uri)
 
+    def replay_gain_mode(self, mode):
+        self.state["replay_gain_mode"] = mode
+
     def play(self):
         self.state["state"] = "play"
 
@@ -1498,7 +1502,7 @@ class FakeMpdClient:
 def test_mpd_player_loads_local_files_and_translates_status(tmp_path) -> None:
     music_root = tmp_path / "music"
     music_root.mkdir()
-    first_path = music_root / "first.mp3"
+    first_path = music_root / "df4e94a8-cc11-4f45-a229-1298e62d9967.mp3"
     second_path = music_root / "nested" / "second.ogg"
     second_path.parent.mkdir()
     first_path.touch()
@@ -1511,7 +1515,7 @@ def test_mpd_player_loads_local_files_and_translates_status(tmp_path) -> None:
 
     mpd_player.load_playlist(
         [
-            PlayerTrack("1", "First", "Artist", 180, str(first_path)),
+            PlayerTrack("1", "First", "Artist", 180, first_path.name),
             PlayerTrack("2", "Second", "Artist", 180, str(second_path)),
         ]
     )
@@ -1521,7 +1525,8 @@ def test_mpd_player_loads_local_files_and_translates_status(tmp_path) -> None:
     paused = mpd_player.pause()
 
     assert state["connected_to"] == ("127.0.0.1", 6600)
-    assert state["playlist"] == ["first.mp3", "nested/second.ogg"]
+    assert state["playlist"] == [first_path.name, "nested/second.ogg"]
+    assert state["replay_gain_mode"] == "track"
     assert playing["playback_state"] == "playing"
     assert playing["volume"] == 42
     assert paused["playback_state"] == "paused"
