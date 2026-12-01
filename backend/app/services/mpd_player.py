@@ -85,6 +85,7 @@ class MpdPlayer:
         with self._client() as client:
             client.update()
             self._wait_for_database_update(client)
+            client.replay_gain_mode("track")
             client.clear()
             for uri in uris:
                 client.add(uri)
@@ -149,8 +150,11 @@ class MpdPlayer:
     def _media_uri(self, media_path: str | None) -> str:
         if not media_path:
             raise PlayerConfigurationError("A playlist track has no local media path.")
-        path = Path(media_path).resolve()
         root = self.settings.music_root.resolve()
+        path = Path(media_path)
+        if not path.is_absolute() and path.name == media_path:
+            path = root / path
+        path = path.resolve()
         try:
             return path.relative_to(root).as_posix()
         except ValueError as exc:

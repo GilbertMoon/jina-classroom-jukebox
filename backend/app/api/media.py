@@ -8,13 +8,19 @@ from uuid import UUID
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from backend.app.auth_dependencies import AdminUserWithCsrf, DatabaseSession
+from backend.app.auth_dependencies import AdminUser, AdminUserWithCsrf, DatabaseSession
 from backend.app.config import get_max_media_size_bytes, get_media_root
 from backend.app.models import ControlAuditLog, SongRequest, Track
 from backend.app.models.entities import MediaStatus, RequestStatus
-from backend.app.services.media import MediaValidationError, manual_upload_provider
+from starlette.concurrency import run_in_threadpool
+from backend.app.services.media import (
+    MediaAnalyzerUnavailable,
+    MediaValidationError,
+    manual_upload_provider,
+    media_filename,
+)
 
 
 router = APIRouter(prefix="/api/media", tags=["media"])
@@ -29,6 +35,46 @@ class MediaUploadResponse(BaseModel):
     size_bytes: int
     duration_seconds: int
     sha256: str
+
+
+class MediaLibraryItem(BaseModel):
+    track_id: UUID
+    media_filename: str | None
+    title: str
+    artist_or_channel: str | None
+    status: MediaStatus
+    original_filename: str | None
+    content_type: str | None
+    size_bytes: int | None
+    duration_seconds: int | None
+    rights_status: str | None
+    rights_note: str | None
+
+
+@router.get("", response_model=list[MediaLibraryItem])
+async def list_media_library(user: AdminUser, db: DatabaseSession):
+    """Return every track that has entered the local-media workflow."""
+    tracks = db.scalars(
+        select(Track)
+        .where(Track.media_status != MediaStatus.NOT_AVAILABLE)
+        .order_by(Track.created_at.desc())
+    ).all()
+    return [
+        MediaLibraryItem(
+            track_id=track.id,
+            media_filename=Path(track.media_path).name if track.media_path else None,
+            title=track.title,
+            artist_or_channel=track.artist_or_channel,
+            status=track.media_status,
+            original_filename=track.media_original_filename,
+            content_type=track.media_content_type,
+            size_bytes=track.media_size_bytes,
+            duration_seconds=track.duration_seconds,
+            rights_status=track.rights_status,
+            rights_note=track.rights_note,
+        )
+        for track in tracks
+    ]
 
 
 def safe_original_filename(filename: str | None) -> str:
@@ -91,7 +137,7 @@ async def upload_authorized_media(
         prefix=".upload-", suffix=extension, dir=media_root
     )
     temporary_path = Path(temporary_name)
-    final_path = media_root / f"{track.id}{extension}"
+    final_path = media_root / media_filename(track.id, extension)
     size_bytes = 0
     digest = hashlib.sha256()
 
@@ -113,13 +159,27 @@ async def upload_authorized_media(
             )
 
         try:
-            inspection = manual_upload_provider.inspect(temporary_path, extension)
+            inspection = await run_in_threadpool(
+                manual_upload_provider.inspect, temporary_path, extension
+            )
+        except MediaAnalyzerUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except MediaValidationError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
             ) from exc
 
         sha256 = digest.hexdigest()
+        # Re-read under a row lock after analysis so another upload cannot
+        # publish a second file for this track while this transaction commits.
+        track = db.scalar(
+            select(Track).where(Track.id == track_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )
+        if track is None:
+            raise HTTPException(status_code=404, detail="곡을 찾을 수 없습니다.")
+        if track.media_status == MediaStatus.READY or track.media_path:
+            raise HTTPException(status_code=409, detail="이미 음원이 등록된 곡입니다.")
         duplicate = db.scalar(
             select(Track).where(Track.sha256 == sha256, Track.id != track.id)
         )
@@ -130,13 +190,13 @@ async def upload_authorized_media(
             )
 
         os.replace(temporary_path, final_path)
-        track.media_path = str(final_path)
+        track.media_path = final_path.name
         track.sha256 = sha256
         track.rights_status = "CONFIRMED"
         track.rights_note = cleaned_rights_note
         track.media_original_filename = original_filename
         track.media_content_type = file.content_type
-        track.media_size_bytes = size_bytes
+        track.media_size_bytes = final_path.stat().st_size
         track.duration_seconds = inspection.duration_seconds
         track.media_status = MediaStatus.READY
         db.add(
@@ -148,11 +208,19 @@ async def upload_authorized_media(
                     "filename": original_filename,
                     "size_bytes": size_bytes,
                     "sha256": sha256,
+                    "replay_gain_db": inspection.gain_db,
                 },
             )
         )
         try:
             db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            final_path.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="동시에 등록된 동일 음원이 있어 저장하지 않았습니다.",
+            ) from exc
         except SQLAlchemyError:
             db.rollback()
             final_path.unlink(missing_ok=True)
@@ -162,7 +230,7 @@ async def upload_authorized_media(
             track_id=track.id,
             status=track.media_status,
             original_filename=original_filename,
-            size_bytes=size_bytes,
+            size_bytes=track.media_size_bytes,
             duration_seconds=inspection.duration_seconds,
             sha256=sha256,
         )
