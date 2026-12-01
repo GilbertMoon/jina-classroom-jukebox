@@ -16,6 +16,10 @@ from backend.app.services.player import PlayerError, player
 
 router = APIRouter(prefix="/api/player", tags=["player"])
 
+# Player backends use blocking sockets (MPD timeout up to MPD_TIMEOUT_SECONDS).
+# These handlers are plain functions so FastAPI runs them in its thread pool and an
+# unresponsive MPD cannot stall the event loop that serves every other request.
+
 
 def run_player_command(command, *args):
     try:
@@ -47,12 +51,12 @@ class MuteRequest(BaseModel):
 
 
 @router.get("/status")
-async def read_status(user: CurrentUser):
+def read_status(user: CurrentUser):
     return run_player_command(player.status)
 
 
 @router.get("/health")
-async def player_health(user: CurrentUser):
+def player_health(user: CurrentUser):
     try:
         current = player.status()
         return {
@@ -69,7 +73,7 @@ async def player_health(user: CurrentUser):
 
 
 @router.post("/control")
-async def control_player(
+def control_player(
     request: ControlRequest,
     user: AdminUserWithCsrf,
     db: Session = Depends(get_db),
@@ -93,7 +97,7 @@ async def control_player(
 
 
 @router.put("/volume")
-async def update_volume(
+def update_volume(
     request: VolumeRequest,
     user: AdminUserWithCsrf,
     db: Session = Depends(get_db),
@@ -111,7 +115,7 @@ async def update_volume(
 
 
 @router.put("/mute")
-async def update_mute(
+def update_mute(
     request: MuteRequest,
     user: AdminUserWithCsrf,
     db: Session = Depends(get_db),
