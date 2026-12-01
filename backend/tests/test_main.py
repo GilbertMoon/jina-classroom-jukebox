@@ -1661,3 +1661,33 @@ def test_invalid_volume_is_rejected(volume: int) -> None:
             )
 
     assert run(scenario()).status_code == 422
+
+
+def test_slow_player_backend_does_not_block_other_requests() -> None:
+    """An unresponsive MPD must not stall unrelated requests (STEP 07 completion criterion)."""
+    import time
+
+    from backend.app.services.player import FakePlayer
+
+    class SlowFakePlayer(FakePlayer):
+        def status(self):
+            time.sleep(1.0)  # stands in for a blocking MPD socket call near its timeout
+            return super().status()
+
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            await login(client, "student@example.com", "student-password")
+            player.use_backend(SlowFakePlayer(), "slow")
+            started = time.perf_counter()
+            slow = asyncio.create_task(client.get("/api/player/status"))
+            await asyncio.sleep(0.05)
+            fast = await client.get("/health/live")
+            fast_elapsed = time.perf_counter() - started
+            slow_response = await slow
+            return fast.status_code, fast_elapsed, slow_response.status_code, time.perf_counter() - started
+
+    fast_code, fast_elapsed, slow_code, total = run(scenario())
+    assert (fast_code, slow_code) == (200, 200)
+    assert total >= 1.0
+    assert fast_elapsed < 0.6, f"health check waited {fast_elapsed:.2f}s behind the player call"
