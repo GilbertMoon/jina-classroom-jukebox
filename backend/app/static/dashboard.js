@@ -35,6 +35,9 @@ const elements = {
   playlistAddTrack: document.querySelector("#playlist-add-track"),
   playlistSaveButton: document.querySelector("#playlist-save-button"),
   playlistActivateButton: document.querySelector("#playlist-activate-button"),
+  playlistDuration: document.querySelector("#playlist-duration"),
+  playlistEditButton: document.querySelector("#playlist-edit-button"),
+  playlistDeleteButton: document.querySelector("#playlist-delete-button"),
   playlistRefreshButton: document.querySelector("#playlist-refresh-button"),
   scheduleCreateForm: document.querySelector("#schedule-create-form"),
   scheduleName: document.querySelector("#schedule-name"),
@@ -357,6 +360,8 @@ function renderPlaylistSelectors(selectedPlaylistId = null) {
   const disabled = !playlist;
   elements.playlistSaveButton.disabled = disabled;
   elements.playlistActivateButton.disabled = disabled;
+  elements.playlistEditButton.disabled = disabled;
+  elements.playlistDeleteButton.disabled = disabled;
   elements.playlistAddTrack.disabled = disabled || !readyTracks.length;
   renderSchedulePlaylistOptions();
 }
@@ -372,13 +377,15 @@ function renderSchedulePlaylistOptions() {
 }
 
 function renderPlaylistQueue() {
+  const tracksById = new Map([...(currentPlaylist()?.items || []), ...readyTracks].map((track) => [track.id, track]));
+  const seconds = editingTrackIds.reduce((total, id) => total + (tracksById.get(id)?.duration_seconds || 0), 0);
+  elements.playlistDuration.textContent = `총 ${formatTime(seconds)}`;
   if (!editingTrackIds.length) {
     elements.playlistQueue.innerHTML = '<p class="small text-secondary mb-0">아직 편성된 곡이 없습니다.</p>';
     return;
   }
-  const tracksById = new Map(readyTracks.map((track) => [track.id, track]));
   elements.playlistQueue.replaceChildren(...editingTrackIds.map((trackId, index) => {
-    const track = tracksById.get(trackId) || currentPlaylist()?.items.find((item) => item.id === trackId);
+    const track = tracksById.get(trackId);
     const row = document.createElement("div");
     row.className = "playlist-queue-item";
     const label = makeText("span", "small", `${index + 1}. ${track?.title || "알 수 없는 곡"}`);
@@ -478,6 +485,35 @@ elements.playlistActivateButton.addEventListener("click", async () => {
 });
 
 elements.playlistRefreshButton.addEventListener("click", () => loadPlaylistBuilder(elements.playlistSelect.value));
+
+elements.playlistEditButton.addEventListener("click", async () => {
+  const playlist = currentPlaylist();
+  if (!playlist) return;
+  const name = window.prompt("플레이리스트 이름", playlist.name);
+  if (name === null || !name.trim()) return;
+  const description = window.prompt("플레이리스트 설명", playlist.description || "");
+  if (description === null) return;
+  try {
+    await request(`/api/playlists/${playlist.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ name, description }),
+    });
+    await loadPlaylistBuilder(playlist.id);
+  } catch (error) {
+    showError(error);
+  }
+});
+
+elements.playlistDeleteButton.addEventListener("click", async () => {
+  const playlist = currentPlaylist();
+  if (!playlist || !window.confirm(`'${playlist.name}' 목록을 삭제할까요?`)) return;
+  try {
+    await request(`/api/playlists/${playlist.id}`, { method: "DELETE" });
+    await loadPlaylistBuilder();
+  } catch (error) {
+    showError(error);
+  }
+});
 
 const weekdayLabels = ["월", "화", "수", "목", "금", "토", "일"];
 

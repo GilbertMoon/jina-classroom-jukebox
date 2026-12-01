@@ -1159,11 +1159,33 @@ def test_admin_can_create_and_order_playlist() -> None:
         "First Song",
     ]
     assert [item["position"] for item in playlists.json()[0]["items"]] == [1, 2]
+    assert ordered.json()["total_duration_seconds"] == 360
 
     with app.state.testing_session() as session:
         actions = set(session.scalars(select(ControlAuditLog.action)).all())
         assert "playlist.create" in actions
         assert "playlist.items.update" in actions
+
+
+def test_admin_can_rename_and_delete_playlist() -> None:
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            csrf = await login(admin, "admin@example.com", "admin-password")
+            headers = {"X-CSRF-Token": csrf}
+            created = await admin.post("/api/playlists", headers=headers, json={"name": "Old"})
+            path = f"/api/playlists/{created.json()['id']}"
+            edited = await admin.put(path, headers=headers, json={
+                "name": "New", "description": "Updated",
+            })
+            assert edited.status_code == 200
+            assert edited.json()["name"] == "New"
+            assert edited.json()["description"] == "Updated"
+            assert (await admin.delete(path)).status_code == 403
+            assert (await admin.delete(path, headers=headers)).status_code == 204
+            assert (await admin.get("/api/playlists")).json() == []
+
+    run(scenario())
 
 
 def test_playlist_rejects_duplicate_and_unready_tracks() -> None:
@@ -1354,7 +1376,10 @@ def test_schedule_rejects_overlap_cross_midnight_and_inactive_playlist() -> None
     assert inactive.status_code == 409
 
 
-def test_schedule_runner_starts_and_stops_player_at_slot_boundaries() -> None:
+@pytest.mark.parametrize("empty_during_slot", [False, True])
+def test_schedule_runner_stops_at_slot_end_or_when_playlist_is_emptied(
+    empty_during_slot: bool,
+) -> None:
     playlist_id = add_active_playlist("Scheduled Mix")
     with app.state.testing_session() as session:
         schedule = Schedule(
@@ -1384,7 +1409,14 @@ def test_schedule_runner_starts_and_stops_player_at_slot_boundaries() -> None:
         assert running_event.result == "RUNNING"
 
     with app.state.testing_session() as session:
-        schedule_runner.evaluate(datetime(2026, 10, 26, 9, 0, tzinfo=seoul), session)
+        if empty_during_slot:
+            playlist = session.get(Playlist, playlist_id)
+            playlist.items.clear()
+            session.commit()
+        check_time = datetime(2026, 10, 26, 8, 31 if empty_during_slot else 0, tzinfo=seoul)
+        if not empty_during_slot:
+            check_time = check_time.replace(hour=9)
+        schedule_runner.evaluate(check_time, session)
     assert player.status()["playback_state"] == "stopped"
     with app.state.testing_session() as session:
         completed_event = session.scalar(select(PlaybackEvent))
