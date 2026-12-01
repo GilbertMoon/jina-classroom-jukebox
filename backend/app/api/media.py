@@ -189,6 +189,9 @@ async def upload_authorized_media(
                 detail="같은 음원 파일이 다른 곡에 이미 등록되어 있습니다.",
             )
 
+        # A setgid media directory gives the MPD group read access.
+        if os.name == "posix":
+            temporary_path.chmod(0o640)
         os.replace(temporary_path, final_path)
         track.media_path = final_path.name
         track.sha256 = sha256

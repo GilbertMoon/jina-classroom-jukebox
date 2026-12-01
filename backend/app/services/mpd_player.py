@@ -22,6 +22,11 @@ class MpdSettings:
     password: str | None
     timeout_seconds: float
     music_root: Path
+    max_volume: int = 70
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.max_volume <= 100:
+            raise ValueError("MPD_MAX_VOLUME must be between 0 and 100.")
 
 
 class MpdPlayer:
@@ -49,6 +54,7 @@ class MpdPlayer:
                 password=os.getenv("MPD_PASSWORD") or None,
                 timeout_seconds=float(os.getenv("MPD_TIMEOUT_SECONDS", "5")),
                 music_root=music_root,
+                max_volume=int(os.getenv("MPD_MAX_VOLUME", "70")),
             )
         )
 
@@ -110,7 +116,11 @@ class MpdPlayer:
         }
 
     def play(self) -> dict[str, Any]:
-        self._run_command("play")
+        with self._client() as client:
+            volume = self._integer(client.status().get("volume"), default=-1)
+            if volume > self.settings.max_volume:
+                client.setvol(self.settings.max_volume)
+            client.play()
         return self.status()
 
     def pause(self) -> dict[str, Any]:
@@ -126,6 +136,7 @@ class MpdPlayer:
         return self.status()
 
     def set_volume(self, volume: int) -> dict[str, Any]:
+        volume = max(0, min(volume, self.settings.max_volume))
         self._run_command("setvol", volume)
         self._muted = volume == 0
         if volume > 0:
@@ -139,7 +150,7 @@ class MpdPlayer:
                 self._volume_before_mute = current_volume
             self._run_command("setvol", 0)
         else:
-            self._run_command("setvol", self._volume_before_mute)
+            self._run_command("setvol", min(self._volume_before_mute, self.settings.max_volume))
         self._muted = muted
         return self.status()
 

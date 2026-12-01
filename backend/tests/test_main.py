@@ -1534,6 +1534,20 @@ def test_mpd_player_loads_local_files_and_translates_status(tmp_path) -> None:
     assert paused["backend"] == "mpd"
 
 
+def test_mpd_volume_limit_applies_to_play_set_and_unmute(tmp_path) -> None:
+    state = {"volume": 90}
+    mpd_player = MpdPlayer(
+        MpdSettings("127.0.0.1", 6600, None, 1, tmp_path, max_volume=45),
+        client_factory=lambda: FakeMpdClient(state),
+    )
+
+    assert mpd_player.play()["volume"] == 45
+    assert mpd_player.set_volume(80)["volume"] == 45
+    state["volume"] = 90
+    assert mpd_player.set_muted(True)["volume"] == 0
+    assert mpd_player.set_muted(False)["volume"] == 45
+
+
 def test_mpd_player_rejects_media_outside_music_root(tmp_path) -> None:
     music_root = tmp_path / "music"
     music_root.mkdir()
