@@ -22,6 +22,7 @@ class ScheduleRunner:
     def reset(self) -> None:
         self.current_schedule_id: UUID | None = None
         self.current_event_id: UUID | None = None
+        self.current_track_ids: tuple[UUID, ...] = ()
 
     def evaluate(self, now: datetime, db: Session) -> None:
         if now.tzinfo is None:
@@ -40,11 +41,13 @@ class ScheduleRunner:
             None,
         )
 
-        if active is not None and active.id != self.current_schedule_id:
-            self._complete_current_event(now, db)
+        if active is not None:
             ordered_items = sorted(active.playlist.items, key=lambda item: item.position)
-            if not ordered_items:
+            track_ids = tuple(item.track_id for item in ordered_items)
+            if active.id == self.current_schedule_id and track_ids == self.current_track_ids:
                 return
+            self._complete_current_event(now, db)
+            self.current_track_ids = track_ids
             try:
                 player.load_playlist(
                     PlayerTrack(

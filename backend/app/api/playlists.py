@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import selectinload
@@ -10,7 +10,7 @@ from backend.app.auth_dependencies import (
     CurrentUser,
     DatabaseSession,
 )
-from backend.app.models import ControlAuditLog, Playlist, PlaylistItem, Track
+from backend.app.models import ControlAuditLog, Playlist, PlaylistItem, Schedule, Track
 from backend.app.models.entities import MediaStatus
 
 
@@ -47,6 +47,7 @@ class PlaylistResponse(BaseModel):
     name: str
     description: str | None
     is_active: bool
+    total_duration_seconds: int
     items: list[PlaylistTrackResponse]
 
 
@@ -57,6 +58,7 @@ def response_from_playlist(playlist: Playlist) -> PlaylistResponse:
         name=playlist.name,
         description=playlist.description,
         is_active=playlist.is_active,
+        total_duration_seconds=sum(item.track.duration_seconds or 0 for item in ordered_items),
         items=[
             PlaylistTrackResponse(
                 id=item.track.id,
@@ -115,6 +117,41 @@ async def create_playlist(
     )
     db.commit()
     return response_from_playlist(playlist)
+
+
+@router.put("/{playlist_id}", response_model=PlaylistResponse)
+async def update_playlist(
+    playlist_id: UUID, payload: CreatePlaylist, user: AdminUserWithCsrf, db: DatabaseSession
+):
+    playlist = db.scalar(playlist_query().where(Playlist.id == playlist_id))
+    if playlist is None:
+        raise HTTPException(404, "플레이리스트를 찾을 수 없습니다.")
+    if db.scalar(select(Playlist.id).where(
+        Playlist.id != playlist_id, func.lower(Playlist.name) == payload.name.lower()
+    )) is not None:
+        raise HTTPException(409, "같은 이름의 플레이리스트가 이미 있습니다.")
+    playlist.name = payload.name
+    playlist.description = (payload.description or "").strip() or None
+    db.add(ControlAuditLog(admin_id=user.id, action="playlist.update", payload={
+        "playlist_id": str(playlist_id), "name": playlist.name,
+    }))
+    db.commit()
+    return response_from_playlist(playlist)
+
+
+@router.delete("/{playlist_id}", status_code=204)
+async def delete_playlist(playlist_id: UUID, user: AdminUserWithCsrf, db: DatabaseSession):
+    playlist = db.get(Playlist, playlist_id)
+    if playlist is None:
+        raise HTTPException(404, "플레이리스트를 찾을 수 없습니다.")
+    if db.scalar(select(Schedule.id).where(Schedule.playlist_id == playlist_id).limit(1)):
+        raise HTTPException(409, "연결된 스케줄을 먼저 변경하거나 삭제해 주세요.")
+    db.add(ControlAuditLog(admin_id=user.id, action="playlist.delete", payload={
+        "playlist_id": str(playlist_id), "name": playlist.name,
+    }))
+    db.delete(playlist)
+    db.commit()
+    return Response(status_code=204)
 
 
 @router.put("/{playlist_id}/items", response_model=PlaylistResponse)
