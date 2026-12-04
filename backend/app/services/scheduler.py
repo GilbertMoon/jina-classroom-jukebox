@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import math
 import os
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -16,13 +17,36 @@ from backend.app.services.player import PlayerError, player
 class ScheduleRunner:
     """Evaluate stored schedules and control the current player time slot."""
 
-    def __init__(self) -> None:
+    def __init__(self, fade_seconds: int = 5) -> None:
+        self.fade_seconds = fade_seconds
         self.reset()
 
     def reset(self) -> None:
         self.current_schedule_id: UUID | None = None
         self.current_event_id: UUID | None = None
         self.current_track_ids: tuple[UUID, ...] = ()
+        self.fade_start_volume: int | None = None
+        self.started_playback = False
+
+    def _fade_if_needed(self, schedule: Schedule, now: datetime) -> None:
+        local_now = now.astimezone(ZoneInfo(schedule.timezone))
+        end = datetime.combine(local_now.date(), schedule.end_time, local_now.tzinfo)
+        remaining = (end - local_now).total_seconds()
+        if not self.started_playback or not 0 < remaining < self.fade_seconds:
+            return
+        try:
+            state = player.status()
+            if state["playback_state"] != "playing" or state["muted"]:
+                return
+            volume = state["volume"]
+            if self.fade_start_volume is None:
+                self.fade_start_volume = volume
+            target = math.ceil(self.fade_start_volume * remaining / self.fade_seconds)
+            if target < volume:
+                player.set_volume(target)
+        except PlayerError:
+            # The next tick can try again. Slot-end handling records stop failures.
+            return
 
     def evaluate(self, now: datetime, db: Session) -> None:
         if now.tzinfo is None:
@@ -45,9 +69,12 @@ class ScheduleRunner:
             ordered_items = sorted(active.playlist.items, key=lambda item: item.position)
             track_ids = tuple(item.track_id for item in ordered_items)
             if active.id == self.current_schedule_id and track_ids == self.current_track_ids:
+                self._fade_if_needed(active, now)
                 return
             self._complete_current_event(now, db)
             self.current_track_ids = track_ids
+            self.fade_start_volume = None
+            self.started_playback = False
             try:
                 player.load_playlist(
                     PlayerTrack(
@@ -61,6 +88,7 @@ class ScheduleRunner:
                 )
                 player.set_volume(active.volume)
                 player.play()
+                self.started_playback = True
             except PlayerError as exc:
                 failed_event = PlaybackEvent(
                     track_id=ordered_items[0].track.id,
@@ -85,6 +113,7 @@ class ScheduleRunner:
             db.commit()
             self.current_schedule_id = active.id
             self.current_event_id = event.id
+            self._fade_if_needed(active, now)
         elif active is None and self.current_schedule_id is not None:
             try:
                 player.stop()
@@ -137,7 +166,7 @@ def run_schedule_tick() -> None:
 def start_schedule_service() -> None:
     if job_scheduler.running:
         return
-    interval = max(5, int(os.getenv("SCHEDULER_INTERVAL_SECONDS", "30")))
+    interval = max(1, int(os.getenv("SCHEDULER_INTERVAL_SECONDS", "1")))
     job_scheduler.add_job(
         run_schedule_tick,
         "interval",

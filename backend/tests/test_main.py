@@ -1403,6 +1403,23 @@ def test_schedule_runner_stops_at_slot_end_or_when_playlist_is_emptied(
     assert playing["current_track"]["title"] == "Scheduled Mix Song"
     assert playing["volume"] == 25
 
+    if not empty_during_slot:
+        with app.state.testing_session() as session:
+            fade_tick = datetime(2026, 10, 26, 8, 59, 54, tzinfo=seoul)
+            schedule_runner.evaluate(fade_tick, session)
+            assert player.status()["volume"] == 25
+            fade_tick = fade_tick.replace(second=56)
+            schedule_runner.evaluate(fade_tick, session)
+            assert player.status()["volume"] == 20
+            fade_tick = fade_tick.replace(second=58)
+            schedule_runner.evaluate(fade_tick, session)
+            assert player.status()["volume"] == 10
+            schedule_runner.evaluate(fade_tick, session)
+            assert player.status()["volume"] == 10
+            player.stop()
+            schedule_runner.evaluate(fade_tick.replace(second=59), session)
+            assert player.status()["playback_state"] == "stopped"
+
     with app.state.testing_session() as session:
         running_event = session.scalar(select(PlaybackEvent))
         assert running_event is not None
