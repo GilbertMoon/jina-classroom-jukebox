@@ -154,12 +154,15 @@ Copy-Item .env.example .env
 - `MEDIA_ROOT`: 권한이 확인된 음원 파일을 저장할 비공개 폴더
 - `MAX_MEDIA_SIZE_MB`: 음원 파일 하나의 최대 크기(MB, 기본 50)
 - `SCHEDULER_ENABLED`: 자동 스케줄 실행 여부(`true` 또는 `false`)
-- `SCHEDULER_INTERVAL_SECONDS`: 현재 시간 확인 간격(기본 30초, 최소 5초)
+- `SCHEDULER_INTERVAL_SECONDS`: 현재 시간 확인 간격(기본 5초, 최소 1초). 기존 설정이 30초라면 종료 페이드아웃을 여러 단계로 적용할 수 있도록 5초로 조정하세요.
 - `PLAYER_BACKEND`: 개발용 `fake` 또는 실제 장비용 `mpd`
 - `MPD_HOST`, `MPD_PORT`: MPD 연결 주소와 포트
 - `MPD_PASSWORD`: MPD에 비밀번호를 설정한 경우에만 입력
 - `MPD_TIMEOUT_SECONDS`: 연결·음악 DB 갱신 제한 시간
 - `MPD_MUSIC_ROOT`: MPD의 `music_directory`와 같은 절대 경로
+
+예약 재생은 마지막 30초 동안 점검할 때마다 볼륨을 낮추고, 종료 시각 이후 첫 점검에서 정지합니다. 예약 중 수동 정지·일시정지는 동일한 편성이 유지되는 동안 존중하며, 종료 구간에서는 자동 보정이 볼륨을 올리지 않습니다. 다음 일정이나 편성 변경 시에는 해당 일정의 볼륨으로 재생을 시작합니다. 서버 재시작 시에는 현재 유효한 일정에 다시 합류합니다.
+스케줄러는 한 프로세스에서만 활성화하세요. 여러 웹 워커를 실행할 때는 웹 워커의 자동 스케줄러를 끄고 한 인스턴스만 스케줄을 담당하도록 구성하세요.
 
 음원을 업로드하는 서버에는 실행 경로에 FFmpeg가 필요합니다. Ubuntu에서는
 `sudo apt install ffmpeg`로 설치할 수 있습니다. 새 업로드는 FFmpeg로 곡별
