@@ -17,7 +17,7 @@ from backend.app.services.player import PlayerError, player
 class ScheduleRunner:
     """Evaluate stored schedules and control the current player time slot."""
 
-    def __init__(self, fade_seconds: int = 30) -> None:
+    def __init__(self, fade_seconds: int = 5) -> None:
         self.fade_seconds = fade_seconds
         self.reset()
 
@@ -166,7 +166,7 @@ def run_schedule_tick() -> None:
 def start_schedule_service() -> None:
     if job_scheduler.running:
         return
-    interval = max(1, int(os.getenv("SCHEDULER_INTERVAL_SECONDS", "5")))
+    interval = max(1, int(os.getenv("SCHEDULER_INTERVAL_SECONDS", "1")))
     job_scheduler.add_job(
         run_schedule_tick,
         "interval",
