@@ -145,6 +145,65 @@ async def approve_request(
     return response.json()
 
 
+def test_student_request_through_scheduled_playback(monkeypatch) -> None:
+    monkeypatch.setattr(
+        media_api.manual_upload_provider,
+        "inspect",
+        lambda path, extension: MediaInspection(duration_seconds=120),
+    )
+
+    async def configure():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as student:
+            csrf = await login(student, "student@example.com", "student-password")
+            created = await create_student_request(student, csrf, title="Integration Track")
+
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            csrf = await login(admin, "admin@example.com", "admin-password")
+            headers = {"X-CSRF-Token": csrf}
+            approved = await approve_request(admin, csrf, created["id"])
+            track_id = approved["track_id"]
+            uploaded = await admin.post("/api/media/upload", headers=headers, data={
+                "track_id": track_id, "rights_confirmed": "true", "rights_note": "Test fixture",
+            }, files={"file": ("integration.mp3", b"fixture audio", "audio/mpeg")})
+            assert uploaded.status_code == 200, uploaded.text
+            assert uploaded.json()["status"] == "READY"
+            playlist = await admin.post("/api/playlists", headers=headers, json={"name": "Integration Mix"})
+            assert playlist.status_code == 201, playlist.text
+            playlist_id = playlist.json()["id"]
+            ordered = await admin.put(
+                f"/api/playlists/{playlist_id}/items", headers=headers, json={"track_ids": [track_id]},
+            )
+            assert ordered.status_code == 200, ordered.text
+            activated = await admin.post(f"/api/playlists/{playlist_id}/activate", headers=headers)
+            assert activated.status_code == 200, activated.text
+            schedule = await admin.post("/api/schedules", headers=headers, json={
+                "name": "Integration Schedule", "weekdays": [0], "start_time": "08:00",
+                "end_time": "09:00", "timezone": "Asia/Seoul", "playlist_id": playlist_id,
+                "volume": 25, "is_enabled": True,
+            })
+            assert schedule.status_code == 201, schedule.text
+            return track_id
+
+    track_id = run(configure())
+    started = datetime(2026, 10, 26, 8, 0, tzinfo=ZoneInfo("Asia/Seoul"))
+    for tick, expected_state, expected_volume in [
+        (started, "playing", 25),
+        (started.replace(minute=59, second=58), "playing", 10),
+        (started.replace(hour=9), "stopped", 10),
+    ]:
+        with app.state.testing_session() as session:
+            schedule_runner.evaluate(tick, session)
+        state = player.status()
+        assert state["playback_state"] == expected_state
+        assert state["volume"] == expected_volume
+        if expected_state == "playing":
+            assert state["current_track"]["id"] == track_id
+    with app.state.testing_session() as session:
+        event = session.scalar(select(PlaybackEvent))
+        assert str(event.track_id) == track_id
+        assert event.result == "COMPLETED"
+
 def test_emergency_stop_blocks_admin_and_scheduled_play_and_is_private(monkeypatch) -> None:
     scheduler_calls = []
     monkeypatch.setattr(schedule_runner, "_evaluate", lambda now, db: scheduler_calls.append(now))
