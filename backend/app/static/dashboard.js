@@ -696,6 +696,76 @@ async function refreshPlayer() {
 }
 
 elements.playerRefreshButton.addEventListener("click", refreshPlayer);
+const operationsStatus = document.querySelector("#operations-status");
+const operationsHistory = document.querySelector("#operations-history");
+const emergencyStop = document.querySelector("#emergency-stop");
+const emergencyRelease = document.querySelector("#emergency-release");
+const serviceLabels = {
+  online: "정상", offline: "연결 실패", simulation: "모의 재생",
+  running: "실행 중", inactive: "꺼짐", unverified: "미확인",
+};
+let operationsPending = false;
+
+async function refreshOperations() {
+  if (operationsPending) return;
+  operationsPending = true;
+  try {
+    const state = await request("/api/player/operations");
+    operationsStatus.textContent = [
+      ["웹", state.web], ["DB", state.database], ["MPD", state.mpd],
+      ["오디오", state.audio], ["스케줄러", state.scheduler],
+    ].map(([name, value]) => `${name} ${serviceLabels[value]}`).join(" · ")
+      + (state.emergency_stopped ? " · 비상 정지 중" : "");
+    emergencyRelease.disabled = !state.emergency_stopped;
+  } catch {
+    operationsStatus.textContent = "운영 상태를 조회할 수 없습니다. 웹 또는 DB 연결을 확인해 주세요.";
+  } finally {
+    operationsPending = false;
+  }
+}
+
+async function refreshOperationsHistory() {
+  try {
+    const { controls, playback } = await request("/api/player/operations/history");
+    const rows = [
+      ...controls.map(({ action, at }) => ({ label: action, at })),
+      ...playback.map(({ result, at, error_code }) => ({
+        label: error_code ? `${result} · ${error_code}` : result, at,
+      })),
+    ].sort((a, b) => new Date(b.at) - new Date(a.at));
+    operationsHistory.replaceChildren(...rows.map(({ label, at }) =>
+      makeText("li", "", `${new Date(at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })} · ${label}`)
+    ));
+    if (!rows.length) operationsHistory.append(makeText("li", "", "기록이 없습니다."));
+  } catch {
+    operationsHistory.replaceChildren(makeText("li", "", "이력을 조회할 수 없습니다."));
+  }
+}
+
+async function changeEmergency(enabled) {
+  emergencyStop.disabled = true;
+  emergencyRelease.disabled = true;
+  try {
+    await request("/api/player/emergency", {
+      method: "PUT", body: JSON.stringify({ enabled }),
+    });
+  } catch (error) {
+    showError(error);
+  } finally {
+    emergencyStop.disabled = false;
+    await Promise.all([refreshOperations(), refreshPlayer(), refreshOperationsHistory()]);
+  }
+}
+
+emergencyStop.addEventListener("click", () => changeEmergency(true));
+emergencyRelease.addEventListener("click", () => {
+  if (window.confirm("비상 정지를 해제하면 예약 재생이 가능해집니다. 해제할까요?")) changeEmergency(false);
+});
+operationsHistory.parentElement.addEventListener("toggle", () => {
+  if (operationsHistory.parentElement.open) refreshOperationsHistory();
+});
+refreshOperations();
+window.setInterval(refreshOperations, 5000);
 refreshPlayer();
 window.setInterval(refreshPlayer, 5000);
 loadReviewList();

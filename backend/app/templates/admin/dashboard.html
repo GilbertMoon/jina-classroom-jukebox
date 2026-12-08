@@ -37,6 +37,17 @@
         <a href="#schedule-heading">자동 스케줄</a>
       </nav>
 
+      <section class="info-card rounded-4 p-4 mb-4" aria-labelledby="operations-heading">
+        <h2 id="operations-heading" class="h4">운영 상태</h2>
+        <p id="operations-status" aria-live="polite">상태 확인 중…</p>
+        <button id="emergency-stop" class="btn btn-danger" type="button">비상 정지</button>
+        <button id="emergency-release" class="btn btn-outline-light" type="button" disabled>비상 정지 해제</button>
+        <details class="mt-3">
+          <summary>최근 재생·제어 이력</summary>
+          <ul id="operations-history" class="small mt-2 mb-0"></ul>
+        </details>
+      </section>
+
       <section id="playback-control" class="player-shell rounded-4 p-3 p-md-4 p-lg-5 shadow-lg" aria-labelledby="playback-heading">
         <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-4">
           <div>
@@ -244,6 +255,6 @@
       </section>
     </main>
 
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=step08-1" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=step10-1" defer></script>
   </body>
 </html>

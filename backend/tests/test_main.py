@@ -204,6 +204,40 @@ def test_student_request_through_scheduled_playback(monkeypatch) -> None:
         assert str(event.track_id) == track_id
         assert event.result == "COMPLETED"
 
+def test_emergency_stop_blocks_admin_and_scheduled_play_and_is_private(monkeypatch) -> None:
+    scheduler_calls = []
+    monkeypatch.setattr(schedule_runner, "_evaluate", lambda now, db: scheduler_calls.append(now))
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as student:
+            await login(student, "student@example.com", "student-password")
+            for path in ("/api/player/operations", "/api/player/operations/history"):
+                assert (await student.get(path)).status_code == 403
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            token = await login(admin, "admin@example.com", "admin-password")
+            headers = {"X-CSRF-Token": token}
+            assert (await admin.put("/api/player/emergency", json={"enabled": True})).status_code == 403
+            player.play()
+            stop = await admin.put("/api/player/emergency", headers=headers, json={"enabled": True})
+            assert stop.json() == {"emergency_stopped": True}
+            assert player.status()["playback_state"] == "stopped"
+            blocked = await admin.post("/api/player/control", headers=headers, json={"action": "play"})
+            assert blocked.status_code == 409
+            now = datetime.now(ZoneInfo("Asia/Seoul"))
+            with app.state.testing_session() as session:
+                schedule_runner.evaluate(now, session)
+            assert scheduler_calls == []
+            history = (await admin.get("/api/player/operations/history")).json()["controls"]
+            assert history[0]["action"] == "player.emergency_stop"
+            assert set(history[0]) == {"action", "at"}
+            release = await admin.put("/api/player/emergency", headers=headers, json={"enabled": False})
+            assert release.json() == {"emergency_stopped": False}
+            assert player.status()["playback_state"] == "stopped"
+            with app.state.testing_session() as session:
+                schedule_runner.evaluate(now, session)
+            assert scheduler_calls == [now]
+    run(scenario())
+
 
 def test_read_root() -> None:
     response = run(get("/"))
