@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from backend.app.database import SessionLocal
 from backend.app.models import PlaybackEvent, Playlist, PlaylistItem, Schedule
+from backend.app.services.emergency import is_emergency_stopped, playback_lock
 from backend.app.services.player import Track as PlayerTrack
 from backend.app.services.player import PlayerError, player
 
@@ -51,6 +52,12 @@ class ScheduleRunner:
     def evaluate(self, now: datetime, db: Session) -> None:
         if now.tzinfo is None:
             raise ValueError("Schedule evaluation requires a timezone-aware datetime.")
+        with playback_lock:
+            if is_emergency_stopped(db):
+                return
+            self._evaluate(now, db)
+
+    def _evaluate(self, now: datetime, db: Session) -> None:
         schedules = db.scalars(
             select(Schedule)
             .options(

@@ -3,15 +3,22 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.auth_dependencies import (
+    AdminUser,
     AdminUserWithCsrf,
     CurrentUser,
+    DatabaseSession,
 )
 from backend.app.database import get_db
-from backend.app.models import ControlAuditLog
+from backend.app.models import ControlAuditLog, PlaybackEvent
+from backend.app.services.emergency import (
+    is_emergency_stopped, playback_lock, set_emergency_stopped,
+)
 from backend.app.services.player import PlayerError, player
+from backend.app.services.scheduler import job_scheduler
 
 
 router = APIRouter(prefix="/api/player", tags=["player"])
@@ -50,6 +57,64 @@ class MuteRequest(BaseModel):
     muted: bool
 
 
+class EmergencyRequest(BaseModel):
+    enabled: bool
+
+
+@router.get("/operations")
+def operations_status(user: AdminUser, db: DatabaseSession):
+    try:
+        player.status()
+        player_status = "online" if player.backend_name == "mpd" else "simulation"
+    except PlayerError:
+        player_status = "offline"
+    return {
+        "web": "online",
+        "database": "online",
+        "mpd": player_status,
+        "audio": "unverified",
+        "scheduler": "running" if job_scheduler.running else "inactive",
+        "emergency_stopped": is_emergency_stopped(db),
+    }
+
+
+@router.get("/operations/history")
+def operations_history(user: AdminUser, db: DatabaseSession):
+    controls = db.scalars(
+        select(ControlAuditLog).where(ControlAuditLog.action.startswith("player."))
+        .order_by(ControlAuditLog.created_at.desc()).limit(20)
+    )
+    events = db.scalars(
+        select(PlaybackEvent).order_by(PlaybackEvent.started_at.desc()).limit(20)
+    )
+    return {
+        "controls": [{"action": row.action, "at": row.created_at} for row in controls],
+        "playback": [
+            {"result": row.result, "at": row.started_at, "error_code": row.error_code}
+            for row in events
+        ],
+    }
+
+
+@router.put("/emergency")
+def update_emergency(request: EmergencyRequest, user: AdminUserWithCsrf, db: DatabaseSession):
+    with playback_lock:
+        set_emergency_stopped(db, request.enabled)
+        db.add(ControlAuditLog(
+            admin_id=user.id,
+            action="player.emergency_stop" if request.enabled else "player.emergency_release",
+        ))
+        db.commit()
+        if request.enabled:
+            try:
+                player.stop()
+            except PlayerError as exc:
+                db.add(ControlAuditLog(admin_id=user.id, action="player.emergency_failed"))
+                db.commit()
+                raise HTTPException(503, "재생 차단은 켜졌지만 장비 정지를 확인할 수 없습니다.") from exc
+    return {"emergency_stopped": request.enabled}
+
+
 @router.get("/status")
 def read_status(user: CurrentUser):
     return run_player_command(player.status)
@@ -84,7 +149,10 @@ def control_player(
         PlayerAction.STOP: player.stop,
         PlayerAction.NEXT: player.next,
     }
-    result = run_player_command(actions[request.action])
+    with playback_lock:
+        if request.action != PlayerAction.STOP and is_emergency_stopped(db):
+            raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
+        result = run_player_command(actions[request.action])
     db.add(
         ControlAuditLog(
             admin_id=user.id,
@@ -102,7 +170,10 @@ def update_volume(
     user: AdminUserWithCsrf,
     db: Session = Depends(get_db),
 ):
-    result = run_player_command(player.set_volume, request.volume)
+    with playback_lock:
+        if is_emergency_stopped(db):
+            raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
+        result = run_player_command(player.set_volume, request.volume)
     db.add(
         ControlAuditLog(
             admin_id=user.id,
@@ -120,7 +191,10 @@ def update_mute(
     user: AdminUserWithCsrf,
     db: Session = Depends(get_db),
 ):
-    result = run_player_command(player.set_muted, request.muted)
+    with playback_lock:
+        if is_emergency_stopped(db) and not request.muted:
+            raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
+        result = run_player_command(player.set_muted, request.muted)
     db.add(
         ControlAuditLog(
             admin_id=user.id,
