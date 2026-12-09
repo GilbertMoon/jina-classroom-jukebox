@@ -156,21 +156,26 @@ def operations_history(user: AdminUser, db: DatabaseSession):
 
 @router.put("/emergency")
 def update_emergency(request: EmergencyRequest, user: AdminUserWithCsrf, db: DatabaseSession):
-    with playback_lock:
-        set_emergency_stopped(db, request.enabled)
-        db.add(ControlAuditLog(
-            admin_id=user.id,
-            action="player.emergency_stop" if request.enabled else "player.emergency_release",
-        ))
+    if request.enabled:
+        # Persist the emergency block immediately so concurrent or queued
+        # playback checks see it even if a slow MPD command holds playback_lock.
+        set_emergency_stopped(db, True)
+        db.add(ControlAuditLog(admin_id=user.id, action="player.emergency_stop"))
         db.commit()
-        if request.enabled:
+        with playback_lock:
             try:
                 player.stop()
             except PlayerError as exc:
                 db.add(ControlAuditLog(admin_id=user.id, action="player.emergency_failed"))
                 db.commit()
                 raise HTTPException(503, "재생 차단은 켜졌지만 장비 정지를 확인할 수 없습니다.") from exc
-    return {"emergency_stopped": request.enabled}
+        return {"emergency_stopped": True}
+
+    with playback_lock:
+        set_emergency_stopped(db, False)
+        db.add(ControlAuditLog(admin_id=user.id, action="player.emergency_release"))
+        db.commit()
+    return {"emergency_stopped": False}
 
 
 @router.get("/status")

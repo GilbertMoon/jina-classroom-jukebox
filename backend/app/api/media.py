@@ -2,12 +2,13 @@ import hashlib
 import os
 from pathlib import Path
 import tempfile
+from threading import Lock
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -38,6 +39,7 @@ router = APIRouter(prefix="/api/media", tags=["media"])
 ALLOWED_EXTENSIONS = {".mp3", ".ogg", ".flac"}
 CHUNK_SIZE = 1024 * 1024
 DUPLICATE_MEDIA_DETAIL = "같은 음원 파일이 다른 곡에 이미 등록되어 있습니다."
+media_commit_lock = Lock()
 
 
 class MediaUploadResponse(BaseModel):
@@ -153,6 +155,15 @@ def ensure_no_duplicate_media(
         )
 
 
+def _acquire_media_hash_locks(db: DatabaseSession, hashes: set[str]) -> None:
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    keys = sorted({int(value[:15], 16) for value in hashes if value})
+    for key in keys:
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+
+
 def _finalize_and_commit_media(
     *,
     db: DatabaseSession,
@@ -171,91 +182,99 @@ def _finalize_and_commit_media(
     user: AdminUserWithCsrf,
     audit_action: str,
     include_youtube_video_id: bool = False,
+    allow_processing: bool = False,
 ) -> MediaUploadResponse:
-    # Re-read under a row lock after processing so another request cannot
-    # publish a second file for this track while this transaction commits.
-    track = db.scalar(
-        select(Track)
-        .where(Track.id == track_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    if track is None:
-        raise HTTPException(status_code=404, detail="곡을 찾을 수 없습니다.")
-    if track.media_status == MediaStatus.READY or track.media_path:
-        raise HTTPException(status_code=409, detail="이미 음원이 등록된 곡입니다.")
-
-    # 2차 중복 검사 (작업 전 원본 해시 + 작업 후 최종 저장 해시 모두 교차 확인)
-    ensure_no_duplicate_media(
-        db, track_id=track.id, hashes={source_sha256, final_sha256}
-    )
-
-    final_written = False
-    committed = False
-    try:
-        # A setgid media directory gives the MPD group read access.
-        if os.name == "posix":
-            final_candidate.chmod(0o640)
-        os.replace(final_candidate, final_path)
-        final_written = True
-
-        track.media_path = final_path.name
-        track.source_sha256 = source_sha256
-        track.sha256 = final_sha256
-        track.rights_status = "CONFIRMED"
-        track.rights_note = rights_note
-        track.media_original_filename = original_filename
-        track.media_content_type = content_type
-        track.media_size_bytes = final_size_bytes
-        track.duration_seconds = duration_seconds
-        track.media_status = MediaStatus.READY
-
-        audit_payload: dict[str, object] = {
-            "track_id": str(track.id),
-            "title": track.title,
-            "filename": original_filename,
-            "size_bytes": final_size_bytes,
-            "source_sha256": source_sha256,
-            "sha256": final_sha256,
-            "replay_gain_db": gain_db,
-            "loudnorm_applied": should_normalize,
-        }
-        if include_youtube_video_id:
-            audit_payload["youtube_video_id"] = track.youtube_video_id
-
-        db.add(
-            ControlAuditLog(
-                admin_id=user.id,
-                action=audit_action,
-                payload=audit_payload,
-            )
+    with media_commit_lock:
+        _acquire_media_hash_locks(db, {source_sha256, final_sha256})
+        # Re-read under a row lock after processing so another request cannot
+        # publish a second file for this track while this transaction commits.
+        track = db.scalar(
+            select(Track)
+            .where(Track.id == track_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        try:
-            db.commit()
-            committed = True
-        except IntegrityError as exc:
-            db.rollback()
+        if track is None:
+            raise HTTPException(status_code=404, detail="곡을 찾을 수 없습니다.")
+        if track.media_status == MediaStatus.READY or track.media_path:
+            raise HTTPException(status_code=409, detail="이미 음원이 등록된 곡입니다.")
+        if not allow_processing and track.media_status == MediaStatus.PROCESSING:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="동시에 등록된 동일 음원이 있어 저장하지 않았습니다.",
-            ) from exc
-        except SQLAlchemyError:
-            db.rollback()
-            raise
-    finally:
-        if final_written and not committed:
-            final_path.unlink(missing_ok=True)
+                detail="이미 음원을 다운로드·처리 중입니다.",
+            )
 
-    return MediaUploadResponse(
-        track_id=track.id,
-        status=track.media_status,
-        original_filename=original_filename,
-        size_bytes=final_size_bytes,
-        duration_seconds=duration_seconds,
-        source_sha256=source_sha256,
-        sha256=final_sha256,
-        loudnorm_applied=should_normalize,
-    )
+        # 2차 중복 검사 (작업 전 원본 해시 + 작업 후 최종 저장 해시 모두 교차 확인)
+        ensure_no_duplicate_media(
+            db, track_id=track.id, hashes={source_sha256, final_sha256}
+        )
+
+        final_written = False
+        committed = False
+        try:
+            # A setgid media directory gives the MPD group read access.
+            if os.name == "posix":
+                final_candidate.chmod(0o640)
+            os.replace(final_candidate, final_path)
+            final_written = True
+
+            track.media_path = final_path.name
+            track.source_sha256 = source_sha256
+            track.sha256 = final_sha256
+            track.rights_status = "CONFIRMED"
+            track.rights_note = rights_note
+            track.media_original_filename = original_filename
+            track.media_content_type = content_type
+            track.media_size_bytes = final_size_bytes
+            track.duration_seconds = duration_seconds
+            track.media_status = MediaStatus.READY
+
+            audit_payload: dict[str, object] = {
+                "track_id": str(track.id),
+                "title": track.title,
+                "filename": original_filename,
+                "size_bytes": final_size_bytes,
+                "source_sha256": source_sha256,
+                "sha256": final_sha256,
+                "replay_gain_db": gain_db,
+                "loudnorm_applied": should_normalize,
+            }
+            if include_youtube_video_id:
+                audit_payload["youtube_video_id"] = track.youtube_video_id
+
+            db.add(
+                ControlAuditLog(
+                    admin_id=user.id,
+                    action=audit_action,
+                    payload=audit_payload,
+                )
+            )
+            try:
+                db.commit()
+                committed = True
+            except IntegrityError as exc:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="동시에 등록된 동일 음원이 있어 저장하지 않았습니다.",
+                ) from exc
+            except SQLAlchemyError:
+                db.rollback()
+                raise
+        finally:
+            if final_written and not committed:
+                final_path.unlink(missing_ok=True)
+
+        return MediaUploadResponse(
+            track_id=track.id,
+            status=track.media_status,
+            original_filename=original_filename,
+            size_bytes=final_size_bytes,
+            duration_seconds=duration_seconds,
+            source_sha256=source_sha256,
+            sha256=final_sha256,
+            loudnorm_applied=should_normalize,
+        )
 
 
 async def store_validated_media(
@@ -560,6 +579,7 @@ async def acquire_track_via_ytdlp(
             user=user,
             audit_action=audit_action,
             include_youtube_video_id=True,
+            allow_processing=True,
         )
 
 
@@ -593,6 +613,11 @@ async def upload_authorized_media(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="이미 음원이 등록된 곡입니다.",
+        )
+    if track.media_status == MediaStatus.PROCESSING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="이미 음원을 다운로드·처리 중입니다.",
         )
 
     return await store_validated_media(
@@ -667,7 +692,9 @@ async def download_approved_track_via_ytdlp(
         payload.rights_confirmed, payload.rights_note
     )
 
-    track = db.get(Track, payload.track_id)
+    track = db.scalar(
+        select(Track).where(Track.id == payload.track_id).with_for_update()
+    )
     if track is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="곡을 찾을 수 없습니다.")
     approved_request = db.scalar(
@@ -697,13 +724,32 @@ async def download_approved_track_via_ytdlp(
             detail="이 곡에는 YouTube 주소가 등록되어 있지 않습니다.",
         )
 
-    track.media_status = MediaStatus.PROCESSING
+    previous_status = track.media_status
+    source_url = track.source_url
+    track_id = track.id
+    claimed = db.execute(
+        update(Track)
+        .where(
+            Track.id == track_id,
+            Track.media_status == previous_status,
+            Track.media_status != MediaStatus.PROCESSING,
+            Track.media_status != MediaStatus.READY,
+            Track.media_path.is_(None),
+        )
+        .values(media_status=MediaStatus.PROCESSING)
+    )
     db.commit()
+    if claimed.rowcount != 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="이미 음원을 다운로드·처리 중이거나 등록된 곡입니다.",
+        )
+    db.refresh(track)
 
     try:
         return await acquire_track_via_ytdlp(
             track=track,
-            youtube_url=track.source_url,
+            youtube_url=source_url,
             rights_note=cleaned_rights_note,
             apply_loudnorm=payload.apply_loudnorm,
             user=user,
@@ -712,9 +758,9 @@ async def download_approved_track_via_ytdlp(
         )
     except Exception:
         db.rollback()
-        refreshed = db.get(Track, payload.track_id)
+        refreshed = db.get(Track, track_id)
         if refreshed is not None and refreshed.media_status == MediaStatus.PROCESSING:
-            refreshed.media_status = MediaStatus.PENDING_ACQUISITION
+            refreshed.media_status = previous_status
             db.commit()
         raise
 
@@ -747,7 +793,9 @@ async def direct_download_via_ytdlp(
         )
     canonical_url = canonical_youtube_url(video_id)
 
-    existing = db.scalar(select(Track).where(Track.youtube_video_id == video_id))
+    existing = db.scalar(
+        select(Track).where(Track.youtube_video_id == video_id).with_for_update()
+    )
     created_new = False
     if existing is not None:
         if existing.media_status == MediaStatus.READY or existing.media_path:
@@ -762,8 +810,24 @@ async def direct_download_via_ytdlp(
             )
         track = existing
         previous_status = track.media_status
-        track.media_status = MediaStatus.PROCESSING
+        claimed = db.execute(
+            update(Track)
+            .where(
+                Track.id == track.id,
+                Track.media_status == previous_status,
+                Track.media_status != MediaStatus.PROCESSING,
+                Track.media_status != MediaStatus.READY,
+                Track.media_path.is_(None),
+            )
+            .values(media_status=MediaStatus.PROCESSING)
+        )
         db.commit()
+        if claimed.rowcount != 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="이미 음원을 다운로드·처리 중이거나 등록된 YouTube 영상입니다.",
+            )
+        db.refresh(track)
     else:
         track = Track(
             youtube_video_id=video_id,
@@ -773,10 +837,18 @@ async def direct_download_via_ytdlp(
             media_status=MediaStatus.PROCESSING,
         )
         db.add(track)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="이미 음원을 다운로드·처리 중이거나 등록된 YouTube 영상입니다.",
+            ) from exc
         created_new = True
         previous_status = MediaStatus.PENDING_ACQUISITION
 
+    track_id = track.id
     try:
         return await acquire_track_via_ytdlp(
             track=track,
@@ -789,7 +861,7 @@ async def direct_download_via_ytdlp(
         )
     except Exception:
         db.rollback()
-        refreshed = db.get(Track, track.id)
+        refreshed = db.get(Track, track_id)
         if refreshed is not None and refreshed.media_status == MediaStatus.PROCESSING:
             if created_new:
                 db.delete(refreshed)

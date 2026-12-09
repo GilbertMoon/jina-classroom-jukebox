@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from backend.app.auth_dependencies import (
@@ -174,19 +175,33 @@ async def create_song_request(
 
     track = db.scalar(select(Track).where(Track.youtube_video_id == video_id))
     if track is None:
-        track = Track(
+        candidate = Track(
             youtube_video_id=video_id,
             source_url=canonical_youtube_url(video_id),
             title=payload.title,
             artist_or_channel=(payload.artist_or_channel or "").strip() or None,
         )
-        db.add(track)
-        db.flush()
+        try:
+            with db.begin_nested():
+                db.add(candidate)
+                db.flush()
+            track = candidate
+        except IntegrityError:
+            track = db.scalar(select(Track).where(Track.youtube_video_id == video_id))
+            if track is None:
+                raise
 
     song_request = create_or_resubmit_request(
         db, user.id, track, payload.comment
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="승인 대기 중이거나 이미 승인된 YouTube 영상입니다.",
+        ) from exc
     db.refresh(song_request)
     song_request.track = track
     return response_from_model(song_request)
@@ -256,7 +271,14 @@ async def join_community_song_request(
             detail="승인 대기 중인 신청곡만 함께 신청할 수 있습니다.",
         )
     song_request = create_or_resubmit_request(db, user.id, track)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="승인 대기 중이거나 이미 승인된 YouTube 영상입니다.",
+        ) from exc
     db.refresh(song_request)
     song_request.track = track
     return response_from_model(song_request)
