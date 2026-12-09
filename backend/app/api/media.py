@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -37,6 +37,7 @@ from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
 router = APIRouter(prefix="/api/media", tags=["media"])
 ALLOWED_EXTENSIONS = {".mp3", ".ogg", ".flac"}
 CHUNK_SIZE = 1024 * 1024
+DUPLICATE_MEDIA_DETAIL = "같은 음원 파일이 다른 곡에 이미 등록되어 있습니다."
 
 
 class MediaUploadResponse(BaseModel):
@@ -45,6 +46,7 @@ class MediaUploadResponse(BaseModel):
     original_filename: str
     size_bytes: int
     duration_seconds: int
+    source_sha256: str
     sha256: str
     loudnorm_applied: bool = False
 
@@ -129,6 +131,133 @@ def validate_rights_input(rights_confirmed: bool, rights_note: str | None) -> st
     return (rights_note or "").strip() or None
 
 
+def ensure_no_duplicate_media(
+    db: DatabaseSession, *, track_id: UUID, hashes: set[str]
+) -> None:
+    candidate_hashes = {value for value in hashes if value}
+    if not candidate_hashes:
+        return
+    duplicate = db.scalar(
+        select(Track).where(
+            Track.id != track_id,
+            or_(
+                Track.sha256.in_(candidate_hashes),
+                Track.source_sha256.in_(candidate_hashes),
+            ),
+        )
+    )
+    if duplicate is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=DUPLICATE_MEDIA_DETAIL,
+        )
+
+
+def _finalize_and_commit_media(
+    *,
+    db: DatabaseSession,
+    track_id: UUID,
+    final_candidate: Path,
+    final_path: Path,
+    source_sha256: str,
+    final_sha256: str,
+    final_size_bytes: int,
+    duration_seconds: int,
+    gain_db: float | None,
+    original_filename: str,
+    content_type: str | None,
+    rights_note: str | None,
+    should_normalize: bool,
+    user: AdminUserWithCsrf,
+    audit_action: str,
+    include_youtube_video_id: bool = False,
+) -> MediaUploadResponse:
+    # Re-read under a row lock after processing so another request cannot
+    # publish a second file for this track while this transaction commits.
+    track = db.scalar(
+        select(Track)
+        .where(Track.id == track_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if track is None:
+        raise HTTPException(status_code=404, detail="곡을 찾을 수 없습니다.")
+    if track.media_status == MediaStatus.READY or track.media_path:
+        raise HTTPException(status_code=409, detail="이미 음원이 등록된 곡입니다.")
+
+    # 2차 중복 검사 (작업 전 원본 해시 + 작업 후 최종 저장 해시 모두 교차 확인)
+    ensure_no_duplicate_media(
+        db, track_id=track.id, hashes={source_sha256, final_sha256}
+    )
+
+    final_written = False
+    committed = False
+    try:
+        # A setgid media directory gives the MPD group read access.
+        if os.name == "posix":
+            final_candidate.chmod(0o640)
+        os.replace(final_candidate, final_path)
+        final_written = True
+
+        track.media_path = final_path.name
+        track.source_sha256 = source_sha256
+        track.sha256 = final_sha256
+        track.rights_status = "CONFIRMED"
+        track.rights_note = rights_note
+        track.media_original_filename = original_filename
+        track.media_content_type = content_type
+        track.media_size_bytes = final_size_bytes
+        track.duration_seconds = duration_seconds
+        track.media_status = MediaStatus.READY
+
+        audit_payload: dict[str, object] = {
+            "track_id": str(track.id),
+            "title": track.title,
+            "filename": original_filename,
+            "size_bytes": final_size_bytes,
+            "source_sha256": source_sha256,
+            "sha256": final_sha256,
+            "replay_gain_db": gain_db,
+            "loudnorm_applied": should_normalize,
+        }
+        if include_youtube_video_id:
+            audit_payload["youtube_video_id"] = track.youtube_video_id
+
+        db.add(
+            ControlAuditLog(
+                admin_id=user.id,
+                action=audit_action,
+                payload=audit_payload,
+            )
+        )
+        try:
+            db.commit()
+            committed = True
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="동시에 등록된 동일 음원이 있어 저장하지 않았습니다.",
+            ) from exc
+        except SQLAlchemyError:
+            db.rollback()
+            raise
+    finally:
+        if final_written and not committed:
+            final_path.unlink(missing_ok=True)
+
+    return MediaUploadResponse(
+        track_id=track.id,
+        status=track.media_status,
+        original_filename=original_filename,
+        size_bytes=final_size_bytes,
+        duration_seconds=duration_seconds,
+        source_sha256=source_sha256,
+        sha256=final_sha256,
+        loudnorm_applied=should_normalize,
+    )
+
+
 async def store_validated_media(
     *,
     track_id: UUID,
@@ -141,176 +270,149 @@ async def store_validated_media(
     audit_action: str,
     apply_loudnorm: bool | None = None,
 ) -> MediaUploadResponse:
-    original_filename = safe_original_filename(file.filename)
-    extension = Path(original_filename).suffix.lower()
-    if extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="MP3, OGG 또는 FLAC 파일만 등록할 수 있습니다.",
-        )
-
-    should_normalize = (
-        is_loudnorm_on_upload_enabled() if apply_loudnorm is None else apply_loudnorm
-    ) and is_loudnorm_enabled()
-
-    media_root = get_media_root()
-    media_root.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=".upload-", suffix=extension, dir=media_root
-    )
-    temporary_path = Path(temporary_name)
-    normalized_path: Path | None = None
-    final_path = media_root / media_filename(track_id, extension)
-    size_bytes = 0
-    digest = hashlib.sha256()
-
     try:
-        with os.fdopen(descriptor, "wb") as destination:
-            while chunk := await file.read(CHUNK_SIZE):
-                size_bytes += len(chunk)
-                if size_bytes > get_max_media_size_bytes():
-                    raise HTTPException(
-                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                        detail="파일이 허용된 최대 크기를 초과했습니다.",
-                    )
-                digest.update(chunk)
-                destination.write(chunk)
-        if size_bytes == 0:
+        original_filename = safe_original_filename(file.filename)
+        extension = Path(original_filename).suffix.lower()
+        if extension not in ALLOWED_EXTENSIONS:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="빈 파일은 등록할 수 없습니다.",
+                detail="MP3, OGG 또는 FLAC 파일만 등록할 수 있습니다.",
             )
 
-        try:
-            inspection = await run_in_threadpool(
-                manual_upload_provider.inspect, temporary_path, extension
-            )
-        except MediaAnalyzerUnavailable as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except MediaValidationError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
-            ) from exc
+        should_normalize = (
+            is_loudnorm_on_upload_enabled()
+            if apply_loudnorm is None
+            else apply_loudnorm
+        ) and is_loudnorm_enabled()
 
-        source_for_final = temporary_path
-        sha256 = digest.hexdigest()
+        max_size_bytes = get_max_media_size_bytes()
+        media_root = get_media_root()
+        media_root.mkdir(parents=True, exist_ok=True)
+        final_path = media_root / media_filename(track_id, extension)
 
-        if should_normalize:
-            norm_fd, norm_name = tempfile.mkstemp(
-                prefix=".norm-", suffix=extension, dir=media_root
-            )
-            os.close(norm_fd)
-            normalized_path = Path(norm_name)
-            try:
-                await run_in_threadpool(
-                    audio_loudness_normalizer.normalize,
-                    temporary_path,
-                    normalized_path,
-                    extension,
-                    apply_loudnorm=True,
-                    title=track_title,
-                    artist=track_artist,
-                    timeout_seconds=get_ytdlp_timeout_seconds(),
-                )
-            except MediaProcessingError as exc:
+        with tempfile.TemporaryDirectory(
+            prefix=".upload-", dir=media_root
+        ) as temp_dir_name:
+            temp_dir = Path(temp_dir_name)
+            source_path = temp_dir / f"source{extension}"
+            source_size_bytes = 0
+            source_digest = hashlib.sha256()
+
+            with source_path.open("wb") as destination:
+                while chunk := await file.read(CHUNK_SIZE):
+                    source_size_bytes += len(chunk)
+                    if source_size_bytes > max_size_bytes:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                            detail="파일이 허용된 최대 크기를 초과했습니다.",
+                        )
+                    source_digest.update(chunk)
+                    destination.write(chunk)
+            if source_size_bytes == 0:
                 raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
-                ) from exc
-            sha256, size_bytes = hash_and_size(normalized_path)
-            if size_bytes > get_max_media_size_bytes():
-                raise HTTPException(
-                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                    detail="정규화된 파일이 허용된 최대 크기를 초과했습니다.",
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="빈 파일은 등록할 수 없습니다.",
                 )
+
+            # 1차 중복 검사 (작업 전 업로드 원본 파일 기준)
+            source_sha256 = source_digest.hexdigest()
+            ensure_no_duplicate_media(
+                db, track_id=track_id, hashes={source_sha256}
+            )
+
             try:
                 inspection = await run_in_threadpool(
-                    manual_upload_provider.inspect, normalized_path, extension
+                    manual_upload_provider.inspect, source_path, extension
                 )
             except MediaAnalyzerUnavailable as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
             except MediaValidationError as exc:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=str(exc),
                 ) from exc
-            source_for_final = normalized_path
 
-        # Re-read under a row lock after analysis so another upload cannot
-        # publish a second file for this track while this transaction commits.
-        track = db.scalar(
-            select(Track)
-            .where(Track.id == track_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        if track is None:
-            raise HTTPException(status_code=404, detail="곡을 찾을 수 없습니다.")
-        if track.media_status == MediaStatus.READY or track.media_path:
-            raise HTTPException(status_code=409, detail="이미 음원이 등록된 곡입니다.")
-        duplicate = db.scalar(
-            select(Track).where(Track.sha256 == sha256, Track.id != track.id)
-        )
-        if duplicate is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="같은 음원 파일이 다른 곡에 이미 등록되어 있습니다.",
+            final_candidate = source_path
+            if should_normalize:
+                normalized_path = temp_dir / f"normalized{extension}"
+                try:
+                    await run_in_threadpool(
+                        audio_loudness_normalizer.normalize,
+                        source_path,
+                        normalized_path,
+                        extension,
+                        apply_loudnorm=True,
+                        title=track_title,
+                        artist=track_artist,
+                        timeout_seconds=get_ytdlp_timeout_seconds(),
+                    )
+                except MediaProcessingError as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail=str(exc),
+                    ) from exc
+                source_path.unlink(missing_ok=True)
+                if not normalized_path.is_file() or normalized_path.stat().st_size == 0:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="정규화된 음원 파일이 비어 있습니다.",
+                    )
+                if normalized_path.stat().st_size > max_size_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail="정규화된 파일이 허용된 최대 크기를 초과했습니다.",
+                    )
+                try:
+                    inspection = await run_in_threadpool(
+                        manual_upload_provider.inspect,
+                        normalized_path,
+                        extension,
+                    )
+                except MediaAnalyzerUnavailable as exc:
+                    raise HTTPException(status_code=503, detail=str(exc)) from exc
+                except MediaValidationError as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=str(exc),
+                    ) from exc
+                final_candidate = normalized_path
+
+            # 작업 후 최종 저장 파일 기준 해시 계산 (loudnorm + ReplayGain 태깅 완료 후)
+            final_sha256, final_size_bytes = await run_in_threadpool(
+                hash_and_size, final_candidate
             )
+            if final_size_bytes == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="빈 파일은 등록할 수 없습니다.",
+                )
+            if final_size_bytes > max_size_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail="정규화된 파일이 허용된 최대 크기를 초과했습니다."
+                    if should_normalize
+                    else "파일이 허용된 최대 크기를 초과했습니다.",
+                )
 
-        # A setgid media directory gives the MPD group read access.
-        if os.name == "posix":
-            source_for_final.chmod(0o640)
-        os.replace(source_for_final, final_path)
-        track.media_path = final_path.name
-        track.sha256 = sha256
-        track.rights_status = "CONFIRMED"
-        track.rights_note = rights_note
-        track.media_original_filename = original_filename
-        track.media_content_type = file.content_type
-        track.media_size_bytes = final_path.stat().st_size
-        track.duration_seconds = inspection.duration_seconds
-        track.media_status = MediaStatus.READY
-        db.add(
-            ControlAuditLog(
-                admin_id=user.id,
-                action=audit_action,
-                payload={
-                    "track_id": str(track.id),
-                    "title": track.title,
-                    "filename": original_filename,
-                    "size_bytes": track.media_size_bytes,
-                    "sha256": sha256,
-                    "replay_gain_db": inspection.gain_db,
-                    "loudnorm_applied": should_normalize,
-                },
+            return _finalize_and_commit_media(
+                db=db,
+                track_id=track_id,
+                final_candidate=final_candidate,
+                final_path=final_path,
+                source_sha256=source_sha256,
+                final_sha256=final_sha256,
+                final_size_bytes=final_size_bytes,
+                duration_seconds=inspection.duration_seconds,
+                gain_db=inspection.gain_db,
+                original_filename=original_filename,
+                content_type=file.content_type,
+                rights_note=rights_note,
+                should_normalize=should_normalize,
+                user=user,
+                audit_action=audit_action,
             )
-        )
-        try:
-            db.commit()
-        except IntegrityError as exc:
-            db.rollback()
-            final_path.unlink(missing_ok=True)
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="동시에 등록된 동일 음원이 있어 저장하지 않았습니다.",
-            ) from exc
-        except SQLAlchemyError:
-            db.rollback()
-            final_path.unlink(missing_ok=True)
-            raise
-
-        return MediaUploadResponse(
-            track_id=track.id,
-            status=track.media_status,
-            original_filename=original_filename,
-            size_bytes=track.media_size_bytes,
-            duration_seconds=inspection.duration_seconds,
-            sha256=sha256,
-            loudnorm_applied=should_normalize,
-        )
     finally:
         await file.close()
-        temporary_path.unlink(missing_ok=True)
-        if normalized_path is not None:
-            normalized_path.unlink(missing_ok=True)
 
 
 async def acquire_track_via_ytdlp(
@@ -323,46 +425,92 @@ async def acquire_track_via_ytdlp(
     db: DatabaseSession,
     audit_action: str,
 ) -> MediaUploadResponse:
+    track_id = track.id
+    track_title = track.title
+    track_artist = track.artist_or_channel
+    original_filename = f"{track.youtube_video_id or track_id}.mp3"
+
     should_normalize = apply_loudnorm and is_loudnorm_enabled()
     media_root = get_media_root()
     media_root.mkdir(parents=True, exist_ok=True)
-    temp_fd, temp_name = tempfile.mkstemp(
-        prefix=".ytdlp-out-", suffix=".mp3", dir=media_root
-    )
-    os.close(temp_fd)
-    temporary_path = Path(temp_name)
-    final_path = media_root / media_filename(track.id, ".mp3")
+    final_path = media_root / media_filename(track_id, ".mp3")
     max_size_bytes = get_max_media_size_bytes()
     max_size_mb = max(1, max_size_bytes // (1024 * 1024))
+    timeout_seconds = get_ytdlp_timeout_seconds()
 
-    try:
+    with tempfile.TemporaryDirectory(
+        prefix=".ytdlp-", dir=media_root
+    ) as temp_dir_name:
+        temp_dir = Path(temp_dir_name)
         try:
-            await run_in_threadpool(
-                ytdlp_acquisition_provider.download_to_mp3,
+            source_path = await run_in_threadpool(
+                ytdlp_acquisition_provider.download_source,
                 youtube_url,
-                temporary_path,
-                apply_loudnorm=should_normalize,
-                title=track.title,
-                artist=track.artist_or_channel,
+                temp_dir,
                 max_size_mb=max_size_mb,
-                timeout_seconds=get_ytdlp_timeout_seconds(),
+                timeout_seconds=timeout_seconds,
             )
         except MediaValidationError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
             ) from exc
         except MediaProcessingError as exc:
             raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
             ) from exc
 
-        sha256, size_bytes = hash_and_size(temporary_path)
-        if size_bytes == 0:
+        # 작업 전 해시 계산 (yt-dlp 원본 다운로드 파일 기준)
+        source_sha256, source_size_bytes = await run_in_threadpool(
+            hash_and_size, source_path
+        )
+        if source_size_bytes == 0:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="다운로드된 음원 파일이 비어 있습니다.",
             )
-        if size_bytes > max_size_bytes:
+        if source_size_bytes > max_size_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="다운로드된 파일이 허용된 최대 크기를 초과했습니다.",
+            )
+
+        # 1차 중복 검사 (FFmpeg 변환·정규화 전 원본 파일 기준)
+        ensure_no_duplicate_media(
+            db, track_id=track_id, hashes={source_sha256}
+        )
+
+        output_path = temp_dir / "output.mp3"
+        try:
+            await run_in_threadpool(
+                audio_loudness_normalizer.normalize,
+                source_path,
+                output_path,
+                ".mp3",
+                apply_loudnorm=should_normalize,
+                title=track_title,
+                artist=track_artist,
+                timeout_seconds=timeout_seconds,
+            )
+        except MediaValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+        except MediaProcessingError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
+        source_path.unlink(missing_ok=True)
+
+        if not output_path.is_file() or output_path.stat().st_size == 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="다운로드된 음원 파일이 비어 있습니다.",
+            )
+        if output_path.stat().st_size > max_size_bytes:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail="다운로드된 파일이 허용된 최대 크기를 초과했습니다.",
@@ -370,78 +518,49 @@ async def acquire_track_via_ytdlp(
 
         try:
             inspection = await run_in_threadpool(
-                manual_upload_provider.inspect, temporary_path, ".mp3"
+                manual_upload_provider.inspect, output_path, ".mp3"
             )
         except MediaAnalyzerUnavailable as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except MediaValidationError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
             ) from exc
 
-        duplicate = db.scalar(
-            select(Track).where(Track.sha256 == sha256, Track.id != track.id)
+        # 작업 후 최종 저장 파일 기준 해시 계산 (변환 + loudnorm + ReplayGain 태깅 완료 후)
+        final_sha256, final_size_bytes = await run_in_threadpool(
+            hash_and_size, output_path
         )
-        if duplicate is not None:
+        if final_size_bytes == 0:
             raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="같은 음원 파일이 다른 곡에 이미 등록되어 있습니다.",
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="다운로드된 음원 파일이 비어 있습니다.",
+            )
+        if final_size_bytes > max_size_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="다운로드된 파일이 허용된 최대 크기를 초과했습니다.",
             )
 
-        original_filename = f"{track.youtube_video_id or track.id}.mp3"
-        if os.name == "posix":
-            temporary_path.chmod(0o640)
-        os.replace(temporary_path, final_path)
-        track.media_path = final_path.name
-        track.sha256 = sha256
-        track.rights_status = "CONFIRMED"
-        track.rights_note = rights_note
-        track.media_original_filename = original_filename
-        track.media_content_type = "audio/mpeg"
-        track.media_size_bytes = final_path.stat().st_size
-        track.duration_seconds = inspection.duration_seconds
-        track.media_status = MediaStatus.READY
-        db.add(
-            ControlAuditLog(
-                admin_id=user.id,
-                action=audit_action,
-                payload={
-                    "track_id": str(track.id),
-                    "title": track.title,
-                    "youtube_video_id": track.youtube_video_id,
-                    "filename": original_filename,
-                    "size_bytes": track.media_size_bytes,
-                    "sha256": sha256,
-                    "replay_gain_db": inspection.gain_db,
-                    "loudnorm_applied": should_normalize,
-                },
-            )
-        )
-        try:
-            db.commit()
-        except IntegrityError as exc:
-            db.rollback()
-            final_path.unlink(missing_ok=True)
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="동시에 등록된 동일 음원이 있어 저장하지 않았습니다.",
-            ) from exc
-        except SQLAlchemyError:
-            db.rollback()
-            final_path.unlink(missing_ok=True)
-            raise
-
-        return MediaUploadResponse(
-            track_id=track.id,
-            status=track.media_status,
-            original_filename=original_filename,
-            size_bytes=track.media_size_bytes,
+        return _finalize_and_commit_media(
+            db=db,
+            track_id=track_id,
+            final_candidate=output_path,
+            final_path=final_path,
+            source_sha256=source_sha256,
+            final_sha256=final_sha256,
+            final_size_bytes=final_size_bytes,
             duration_seconds=inspection.duration_seconds,
-            sha256=sha256,
-            loudnorm_applied=should_normalize,
+            gain_db=inspection.gain_db,
+            original_filename=original_filename,
+            content_type="audio/mpeg",
+            rights_note=rights_note,
+            should_normalize=should_normalize,
+            user=user,
+            audit_action=audit_action,
+            include_youtube_video_id=True,
         )
-    finally:
-        temporary_path.unlink(missing_ok=True)
 
 
 @router.post("/upload", response_model=MediaUploadResponse)
