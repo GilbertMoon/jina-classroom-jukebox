@@ -211,7 +211,15 @@ function makeText(tagName, className, text) {
   return element;
 }
 
+function updateTabBadge(tabName, count) {
+  const badge = document.querySelector(`[data-tab-badge="${tabName}"]`);
+  if (!badge) return;
+  badge.textContent = String(count);
+  badge.classList.toggle("d-none", count <= 0);
+}
+
 function renderPendingUsers(users) {
+  updateTabBadge("users", users.length);
   if (!users.length) {
     elements.pendingUserList.innerHTML = '<p class="text-secondary mb-0">승인 대기 중인 학생이 없습니다.</p>';
     return;
@@ -263,6 +271,10 @@ function updateReviewFilterCounts() {
     needs_media: "음원 등록 대기",
     done: "완료·반려",
   };
+  const actionNeededCount = reviewItems.filter(
+    (item) => matchesReviewFilter(item, "pending") || matchesReviewFilter(item, "needs_media"),
+  ).length;
+  updateTabBadge("requests", actionNeededCount);
   elements.reviewFilters.querySelectorAll("[data-review-filter]").forEach((button) => {
     const key = button.dataset.reviewFilter;
     const count = reviewItems.filter((item) => matchesReviewFilter(item, key)).length;
@@ -1251,16 +1263,65 @@ elements.reviewFilters.addEventListener("click", (event) => {
   renderReviewList();
 });
 
-document.querySelectorAll("#admin-menu a").forEach((link) => {
-  link.addEventListener("click", () => {
-    document.querySelectorAll("#admin-menu a").forEach((item) => {
-      item.classList.remove("is-active");
-      item.removeAttribute("aria-current");
-    });
-    link.classList.add("is-active");
-    link.setAttribute("aria-current", "page");
+const tabButtons = [...document.querySelectorAll("#admin-menu [data-tab]")];
+const tabPanels = [...document.querySelectorAll("[data-tab-panel]")];
+const hashToTab = {
+  playback: "playback",
+  "playback-control": "playback",
+  users: "users",
+  "user-approval-heading": "users",
+  requests: "requests",
+  "review-heading": "requests",
+  media: "media",
+  "media-library-heading": "media",
+  playlists: "playlists",
+  "playlist-heading": "playlists",
+  schedules: "schedules",
+  "schedule-heading": "schedules",
+};
+
+function activateTab(tabName, { updateHash = true } = {}) {
+  const validTab = tabButtons.some((button) => button.dataset.tab === tabName)
+    ? tabName
+    : "playback";
+
+  tabButtons.forEach((button) => {
+    const active = button.dataset.tab === validTab;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+  });
+
+  tabPanels.forEach((panel) => {
+    const active = panel.dataset.tabPanel === validTab;
+    panel.classList.toggle("d-none", !active);
+    panel.hidden = !active;
+  });
+
+  if (updateHash && window.location.hash !== `#${validTab}`) {
+    window.history.replaceState(null, "", `#${validTab}`);
+  }
+}
+
+tabButtons.forEach((button, index) => {
+  button.addEventListener("click", () => activateTab(button.dataset.tab));
+  button.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    event.preventDefault();
+    const offset = event.key === "ArrowRight" ? 1 : -1;
+    const nextButton = tabButtons[(index + offset + tabButtons.length) % tabButtons.length];
+    nextButton.focus();
+    activateTab(nextButton.dataset.tab);
   });
 });
+
+window.addEventListener("hashchange", () => {
+  const key = window.location.hash.replace(/^#/, "");
+  activateTab(hashToTab[key] || "playback", { updateHash: false });
+});
+
+const initialHash = window.location.hash.replace(/^#/, "");
+activateTab(hashToTab[initialHash] || "playback", { updateHash: false });
 
 refreshOperations();
 window.setInterval(refreshOperations, 5000);

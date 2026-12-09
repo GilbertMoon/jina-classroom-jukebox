@@ -12,7 +12,7 @@
       integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB"
       crossorigin="anonymous"
     >
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261209-4" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261209-6" rel="stylesheet">
   </head>
   <body>
     <main class="container py-4 py-lg-5">
@@ -29,14 +29,18 @@
 
       <div id="alert" class="alert alert-danger d-none" role="alert" aria-live="assertive"></div>
 
-      <nav id="admin-menu" class="dashboard-nav mb-4" aria-label="관리자 메뉴">
-        <a class="is-active" href="#playback-control" aria-current="page">재생 현황</a>
-        <a href="#user-approval-heading">가입 승인</a>
-        <a href="#review-heading">신청곡 승인</a>
-        <a href="#playlist-heading">플레이리스트</a>
-        <a href="#schedule-heading">자동 스케줄</a>
+      <div class="dashboard-tabs-shell">
+      <nav id="admin-menu" class="dashboard-nav" aria-label="관리자 메뉴" role="tablist">
+        <button id="tab-playback" class="dashboard-tab is-active" type="button" role="tab" data-tab="playback" aria-controls="panel-playback" aria-selected="true">재생 현황</button>
+        <button id="tab-users" class="dashboard-tab" type="button" role="tab" data-tab="users" aria-controls="panel-users" aria-selected="false">가입 승인 <span class="tab-badge d-none" data-tab-badge="users">0</span></button>
+        <button id="tab-requests" class="dashboard-tab" type="button" role="tab" data-tab="requests" aria-controls="panel-requests" aria-selected="false">신청곡 승인 <span class="tab-badge d-none" data-tab-badge="requests">0</span></button>
+        <button id="tab-media" class="dashboard-tab" type="button" role="tab" data-tab="media" aria-controls="panel-media" aria-selected="false">음원 라이브러리</button>
+        <button id="tab-playlists" class="dashboard-tab" type="button" role="tab" data-tab="playlists" aria-controls="panel-playlists" aria-selected="false">플레이리스트</button>
+        <button id="tab-schedules" class="dashboard-tab" type="button" role="tab" data-tab="schedules" aria-controls="panel-schedules" aria-selected="false">자동 스케줄</button>
       </nav>
 
+      <div class="tab-panels-stage">
+      <div id="panel-playback" class="tab-panel" role="tabpanel" aria-labelledby="tab-playback" data-tab-panel="playback">
       <section class="info-card rounded-4 p-4 mb-4" aria-labelledby="operations-heading">
         <h2 id="operations-heading" class="h4">운영 상태</h2>
         <p id="operations-status" aria-live="polite">상태 확인 중…</p>
@@ -120,8 +124,10 @@
           </article>
         </div>
       </section>
+      </div>
 
-      <section class="info-card rounded-4 p-4 mt-4" aria-labelledby="user-approval-heading">
+      <div id="panel-users" class="tab-panel d-none" role="tabpanel" aria-labelledby="tab-users" data-tab-panel="users" hidden>
+      <section class="tab-section" aria-labelledby="user-approval-heading">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
           <div>
             <p class="card-label mb-1">STUDENT ACCOUNTS</p>
@@ -132,8 +138,10 @@
         <p class="small text-secondary">승인된 학생만 로그인하여 신청곡 기능을 사용할 수 있습니다.</p>
         <div id="pending-user-list" class="request-list" aria-live="polite"></div>
       </section>
+      </div>
 
-      <section class="info-card rounded-4 p-4 mt-4" aria-labelledby="review-heading">
+      <div id="panel-requests" class="tab-panel d-none" role="tabpanel" aria-labelledby="tab-requests" data-tab-panel="requests" hidden>
+      <section class="tab-section" aria-labelledby="review-heading">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
           <div>
             <p class="card-label mb-1">STUDENT REQUESTS</p>
@@ -150,8 +158,10 @@
         </div>
         <div id="review-list" class="request-list" aria-live="polite"></div>
       </section>
+      </div>
 
-      <section class="info-card rounded-4 p-4 mt-4" aria-labelledby="media-library-heading">
+      <div id="panel-media" class="tab-panel d-none" role="tabpanel" aria-labelledby="tab-media" data-tab-panel="media" hidden>
+      <section class="tab-section" aria-labelledby="media-library-heading">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
           <div>
             <p class="card-label mb-1">LOCAL MEDIA</p>
@@ -162,8 +172,10 @@
         <p class="small text-secondary">승인 후 확보 중인 곡과 검사가 끝난 재생 가능 음원을 한곳에서 확인합니다.</p>
         <div id="media-library-list" class="request-list" aria-live="polite"></div>
       </section>
+      </div>
 
-      <section class="info-card rounded-4 p-4 mt-4" aria-labelledby="playlist-heading">
+      <div id="panel-playlists" class="tab-panel d-none" role="tabpanel" aria-labelledby="tab-playlists" data-tab-panel="playlists" hidden>
+      <section class="tab-section" aria-labelledby="playlist-heading">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
           <div>
             <p class="card-label mb-1">PLAYLIST BUILDER</p>
@@ -268,8 +280,10 @@
           </div>
         </div>
       </section>
+      </div>
 
-      <section class="info-card rounded-4 p-4 mt-4" aria-labelledby="schedule-heading">
+      <div id="panel-schedules" class="tab-panel d-none" role="tabpanel" aria-labelledby="tab-schedules" data-tab-panel="schedules" hidden>
+      <section class="tab-section" aria-labelledby="schedule-heading">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
           <div>
             <p class="card-label mb-1">AUTO SCHEDULE</p>
@@ -319,8 +333,11 @@
 
         <div id="schedule-list" class="request-list" aria-live="polite"></div>
       </section>
+      </div>
+      </div>
+      </div>
     </main>
 
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261209-4" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261209-5" defer></script>
   </body>
 </html>
