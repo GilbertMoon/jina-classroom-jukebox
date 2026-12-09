@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
+from threading import RLock
 import time
 from typing import Any, Callable, Iterable, Iterator
 
@@ -39,6 +40,7 @@ class MpdPlayer:
     ) -> None:
         self.settings = settings
         self.client_factory = client_factory
+        self._state_lock = RLock()
         self._muted = False
         self._volume_before_mute = 30
         self._loaded_tracks_by_uri: dict[str, Track] = {}
@@ -97,7 +99,8 @@ class MpdPlayer:
             client.clear()
             for uri in uris:
                 client.add(uri)
-        self._loaded_tracks_by_uri = {uri: track for uri, track in uri_pairs}
+        with self._state_lock:
+            self._loaded_tracks_by_uri = {uri: track for uri, track in uri_pairs}
 
     def status(self) -> dict[str, Any]:
         with self._client() as client:
@@ -106,13 +109,17 @@ class MpdPlayer:
             playlist = client.playlistinfo()
         position = self._integer(status.get("song"), default=0)
         next_song = playlist[position + 1] if position + 1 < len(playlist) else {}
+        with self._state_lock:
+            muted = self._muted
+            current_track = self._track_info(current, status)
+            next_track = self._track_info(next_song, {})
         return {
             "playback_state": self._state(status.get("state")),
-            "current_track": self._track_info(current, status),
-            "next_track": self._track_info(next_song, {}),
+            "current_track": current_track,
+            "next_track": next_track,
             "progress_seconds": self._integer(status.get("elapsed"), default=0),
             "volume": max(0, self._integer(status.get("volume"), default=0)),
-            "muted": self._muted,
+            "muted": muted,
             "connection": "mpd",
             "backend": "mpd",
             "connected": True,
@@ -141,20 +148,27 @@ class MpdPlayer:
     def set_volume(self, volume: int) -> dict[str, Any]:
         volume = max(0, min(volume, self.settings.max_volume))
         self._run_command("setvol", volume)
-        self._muted = volume == 0
-        if volume > 0:
-            self._volume_before_mute = volume
+        with self._state_lock:
+            self._muted = volume == 0
+            if volume > 0:
+                self._volume_before_mute = volume
         return self.status()
 
     def set_muted(self, muted: bool) -> dict[str, Any]:
         if muted:
             current_volume = self.status()["volume"]
-            if current_volume > 0:
-                self._volume_before_mute = current_volume
+            with self._state_lock:
+                if current_volume > 0:
+                    self._volume_before_mute = current_volume
             self._run_command("setvol", 0)
         else:
-            self._run_command("setvol", min(self._volume_before_mute, self.settings.max_volume))
-        self._muted = muted
+            with self._state_lock:
+                restored_volume = min(
+                    self._volume_before_mute, self.settings.max_volume
+                )
+            self._run_command("setvol", restored_volume)
+        with self._state_lock:
+            self._muted = muted
         return self.status()
 
     def _run_command(self, command: str, *args: Any) -> None:

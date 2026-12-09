@@ -8,6 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -22,10 +23,13 @@ from backend.app.api.tracks import router as tracks_router
 from backend.app.api.users import router as users_router
 from backend.app.api.wish_list import router as wish_list_router
 from backend.app.config import get_media_root
-from backend.app.database import get_db
+from backend.app.database import SessionLocal, get_db
 from backend.app.models import User
 from backend.app.models.entities import UserRole
-from backend.app.services.media import cleanup_stale_temp_files
+from backend.app.services.media import (
+    cleanup_stale_temp_files,
+    recover_stale_processing_tracks,
+)
 from backend.app.services.scheduler import start_schedule_service, stop_schedule_service
 from backend.app.services.player import player
 
@@ -36,6 +40,11 @@ APP_DIR = Path(__file__).resolve().parent
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cleanup_stale_temp_files(get_media_root())
+    try:
+        with SessionLocal() as db:
+            recover_stale_processing_tracks(db)
+    except SQLAlchemyError:
+        pass
     player.configure_from_env()
     scheduler_enabled = os.getenv("SCHEDULER_ENABLED", "true").lower() == "true"
     if scheduler_enabled:

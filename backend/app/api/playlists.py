@@ -1,8 +1,10 @@
+from threading import Lock
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from backend.app.api.player import (
@@ -22,6 +24,7 @@ from backend.app.services.player import player
 
 
 router = APIRouter(prefix="/api/playlists", tags=["playlists"])
+playlist_activation_lock = Lock()
 
 
 class CreatePlaylist(BaseModel):
@@ -113,16 +116,23 @@ async def create_playlist(
         created_by=user.id,
         items=[],
     )
-    db.add(playlist)
-    db.flush()
-    db.add(
-        ControlAuditLog(
-            admin_id=user.id,
-            action="playlist.create",
-            payload={"playlist_id": str(playlist.id), "name": playlist.name},
+    try:
+        db.add(playlist)
+        db.flush()
+        db.add(
+            ControlAuditLog(
+                admin_id=user.id,
+                action="playlist.create",
+                payload={"playlist_id": str(playlist.id), "name": playlist.name},
+            )
         )
-    )
-    db.commit()
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="같은 이름의 플레이리스트가 이미 있습니다.",
+        ) from exc
     return response_from_playlist(playlist)
 
 
@@ -142,7 +152,11 @@ async def update_playlist(
     db.add(ControlAuditLog(admin_id=user.id, action="playlist.update", payload={
         "playlist_id": str(playlist_id), "name": playlist.name,
     }))
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "같은 이름의 플레이리스트가 이미 있습니다.") from exc
     return response_from_playlist(playlist)
 
 
@@ -168,7 +182,9 @@ async def replace_playlist_items(
     user: AdminUserWithCsrf,
     db: DatabaseSession,
 ):
-    playlist = db.scalar(playlist_query().where(Playlist.id == playlist_id))
+    playlist = db.scalar(
+        playlist_query().where(Playlist.id == playlist_id).with_for_update()
+    )
     if playlist is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -209,7 +225,14 @@ async def replace_playlist_items(
             },
         )
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="플레이리스트 편성이 동시에 변경되었습니다. 다시 시도해 주세요.",
+        ) from exc
     return response_from_playlist(playlist)
 
 
@@ -219,29 +242,31 @@ async def activate_playlist(
     user: AdminUserWithCsrf,
     db: DatabaseSession,
 ):
-    playlist = db.scalar(playlist_query().where(Playlist.id == playlist_id))
-    if playlist is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="플레이리스트를 찾을 수 없습니다.",
-        )
-    if not playlist.items:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="곡이 없는 플레이리스트는 활성화할 수 없습니다.",
-        )
+    with playlist_activation_lock:
+        db.scalars(select(Playlist.id).order_by(Playlist.id).with_for_update()).all()
+        playlist = db.scalar(playlist_query().where(Playlist.id == playlist_id))
+        if playlist is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="플레이리스트를 찾을 수 없습니다.",
+            )
+        if not playlist.items:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="곡이 없는 플레이리스트는 활성화할 수 없습니다.",
+            )
 
-    db.execute(update(Playlist).values(is_active=False))
-    playlist.is_active = True
-    db.add(
-        ControlAuditLog(
-            admin_id=user.id,
-            action="playlist.activate",
-            payload={"playlist_id": str(playlist.id)},
+        db.execute(update(Playlist).values(is_active=False))
+        playlist.is_active = True
+        db.add(
+            ControlAuditLog(
+                admin_id=user.id,
+                action="playlist.activate",
+                payload={"playlist_id": str(playlist.id)},
+            )
         )
-    )
-    db.commit()
-    return response_from_playlist(playlist)
+        db.commit()
+        return response_from_playlist(playlist)
 
 
 @router.post("/{playlist_id}/play")

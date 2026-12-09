@@ -93,6 +93,8 @@ class ScheduleRunner:
                     )
                     for item in ordered_items
                 )
+                if is_emergency_stopped(db):
+                    return
                 player.set_volume(active.volume)
                 player.play()
                 self.started_playback = True

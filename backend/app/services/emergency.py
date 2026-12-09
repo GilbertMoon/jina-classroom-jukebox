@@ -10,7 +10,7 @@ playback_lock = RLock()
 
 
 def is_emergency_stopped(db: Session) -> bool:
-    setting = db.get(SystemSetting, KEY)
+    setting = db.get(SystemSetting, KEY, populate_existing=True)
     return bool(setting and setting.value_json.get("enabled"))
 
 

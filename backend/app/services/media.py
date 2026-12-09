@@ -16,8 +16,11 @@ from mutagen.flac import FLAC
 from mutagen.id3 import TXXX
 from mutagen.mp3 import MP3
 from mutagen.oggvorbis import OggVorbis
+from sqlalchemy import update
+from sqlalchemy.orm import Session
 
 from backend.app.config import get_loudnorm_targets
+from backend.app.models.entities import MediaStatus, Track
 from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
 
 
@@ -57,6 +60,20 @@ def cleanup_stale_temp_files(media_root: Path) -> int:
         except OSError:
             continue
     return removed
+
+
+def recover_stale_processing_tracks(db: Session) -> int:
+    """Reset tracks left in PROCESSING with no saved file after an abrupt shutdown."""
+    result = db.execute(
+        update(Track)
+        .where(
+            Track.media_status == MediaStatus.PROCESSING,
+            Track.media_path.is_(None),
+        )
+        .values(media_status=MediaStatus.PENDING_ACQUISITION)
+    )
+    db.commit()
+    return result.rowcount or 0
 
 
 def tag_replay_gain(path: Path, audio, extension: str) -> float:

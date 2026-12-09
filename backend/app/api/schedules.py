@@ -1,10 +1,11 @@
 from datetime import time
+from threading import Lock
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 
 from backend.app.auth_dependencies import (
@@ -22,6 +23,17 @@ from backend.app.models import (
 
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
+schedule_write_lock = Lock()
+SCHEDULE_ADVISORY_LOCK_KEY = 710924611
+
+
+def _acquire_schedule_db_lock(db: DatabaseSession) -> None:
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"),
+            {"key": SCHEDULE_ADVISORY_LOCK_KEY},
+        )
 
 
 class CreateSchedule(BaseModel):
@@ -160,7 +172,13 @@ def ensure_no_overlap(
 ) -> None:
     if not is_enabled:
         return
-    schedules = db.scalars(select(Schedule).where(Schedule.is_enabled.is_(True))).all()
+    _acquire_schedule_db_lock(db)
+    schedules = db.scalars(
+        select(Schedule)
+        .where(Schedule.is_enabled.is_(True))
+        .order_by(Schedule.id)
+        .with_for_update()
+    ).all()
     for existing in schedules:
         if existing.id == exclude_id:
             continue
@@ -192,23 +210,24 @@ async def create_schedule(
     db: DatabaseSession,
 ):
     validate_times(payload.start_time, payload.end_time, payload.timezone)
-    playlist = ensure_active_playlist(db, payload.playlist_id)
-    ensure_no_overlap(
-        db, payload.weekdays, payload.start_time, payload.end_time, payload.is_enabled
-    )
-    schedule = Schedule(**payload.model_dump())
-    schedule.playlist = playlist
-    db.add(schedule)
-    db.flush()
-    db.add(
-        ControlAuditLog(
-            admin_id=user.id,
-            action="schedule.create",
-            payload={"schedule_id": str(schedule.id), "name": schedule.name},
+    with schedule_write_lock:
+        playlist = ensure_active_playlist(db, payload.playlist_id)
+        ensure_no_overlap(
+            db, payload.weekdays, payload.start_time, payload.end_time, payload.is_enabled
         )
-    )
-    db.commit()
-    return response_from_schedule(schedule)
+        schedule = Schedule(**payload.model_dump())
+        schedule.playlist = playlist
+        db.add(schedule)
+        db.flush()
+        db.add(
+            ControlAuditLog(
+                admin_id=user.id,
+                action="schedule.create",
+                payload={"schedule_id": str(schedule.id), "name": schedule.name},
+            )
+        )
+        db.commit()
+        return response_from_schedule(schedule)
 
 
 @router.patch("/{schedule_id}", response_model=ScheduleResponse)
@@ -218,51 +237,54 @@ async def update_schedule(
     user: AdminUserWithCsrf,
     db: DatabaseSession,
 ):
-    schedule = db.scalar(schedule_query().where(Schedule.id == schedule_id))
-    if schedule is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="스케줄을 찾을 수 없습니다.")
-    changes = payload.model_dump(exclude_unset=True)
-    values = {
-        "weekdays": changes.get("weekdays", schedule.weekdays),
-        "start_time": changes.get("start_time", schedule.start_time),
-        "end_time": changes.get("end_time", schedule.end_time),
-        "is_enabled": changes.get("is_enabled", schedule.is_enabled),
-        "playlist_id": changes.get("playlist_id", schedule.playlist_id),
-    }
-    validate_times(values["start_time"], values["end_time"], schedule.timezone)
-    if values["is_enabled"]:
-        playlist = ensure_active_playlist(db, values["playlist_id"])
-    else:
-        playlist = db.scalar(
-            select(Playlist)
-            .options(selectinload(Playlist.items))
-            .where(Playlist.id == values["playlist_id"])
+    with schedule_write_lock:
+        schedule = db.scalar(
+            schedule_query().where(Schedule.id == schedule_id).with_for_update()
         )
-        if playlist is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="플레이리스트를 찾을 수 없습니다.",
+        if schedule is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="스케줄을 찾을 수 없습니다.")
+        changes = payload.model_dump(exclude_unset=True)
+        values = {
+            "weekdays": changes.get("weekdays", schedule.weekdays),
+            "start_time": changes.get("start_time", schedule.start_time),
+            "end_time": changes.get("end_time", schedule.end_time),
+            "is_enabled": changes.get("is_enabled", schedule.is_enabled),
+            "playlist_id": changes.get("playlist_id", schedule.playlist_id),
+        }
+        validate_times(values["start_time"], values["end_time"], schedule.timezone)
+        if values["is_enabled"]:
+            playlist = ensure_active_playlist(db, values["playlist_id"])
+        else:
+            playlist = db.scalar(
+                select(Playlist)
+                .options(selectinload(Playlist.items))
+                .where(Playlist.id == values["playlist_id"])
             )
-    ensure_no_overlap(
-        db,
-        values["weekdays"],
-        values["start_time"],
-        values["end_time"],
-        values["is_enabled"],
-        exclude_id=schedule.id,
-    )
-    for field, value in changes.items():
-        setattr(schedule, field, value)
-    schedule.playlist = playlist
-    db.add(
-        ControlAuditLog(
-            admin_id=user.id,
-            action="schedule.update",
-            payload={"schedule_id": str(schedule.id), "changes": sorted(changes)},
+            if playlist is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="플레이리스트를 찾을 수 없습니다.",
+                )
+        ensure_no_overlap(
+            db,
+            values["weekdays"],
+            values["start_time"],
+            values["end_time"],
+            values["is_enabled"],
+            exclude_id=schedule.id,
         )
-    )
-    db.commit()
-    return response_from_schedule(schedule)
+        for field, value in changes.items():
+            setattr(schedule, field, value)
+        schedule.playlist = playlist
+        db.add(
+            ControlAuditLog(
+                admin_id=user.id,
+                action="schedule.update",
+                payload={"schedule_id": str(schedule.id), "changes": sorted(changes)},
+            )
+        )
+        db.commit()
+        return response_from_schedule(schedule)
 
 
 @router.delete("/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
