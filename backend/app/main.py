@@ -2,10 +2,13 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from uuid import UUID
+
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
 
 from backend.app.api.auth import router as auth_router
@@ -16,8 +19,9 @@ from backend.app.api.playlists import router as playlists_router
 from backend.app.api.song_requests import router as song_requests_router
 from backend.app.api.schedules import router as schedules_router
 from backend.app.api.tracks import router as tracks_router
-from backend.app.auth_dependencies import require_admin, require_student
+from backend.app.database import get_db
 from backend.app.models import User
+from backend.app.models.entities import UserRole
 from backend.app.services.scheduler import start_schedule_service, stop_schedule_service
 from backend.app.services.player import player
 
@@ -75,11 +79,32 @@ async def health_live() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def get_optional_session_user(request: Request, db: Session) -> User | None:
+    user_id = request.session.get("user_id")
+    if not user_id:
+        return None
+    try:
+        parsed_user_id = UUID(user_id)
+    except (TypeError, ValueError):
+        request.session.clear()
+        return None
+    user = db.get(User, parsed_user_id)
+    if user is None or not user.is_active:
+        request.session.clear()
+        return None
+    return user
+
+
 @app.get("/admin", response_class=HTMLResponse, tags=["admin"])
 async def admin_dashboard(
-    request: Request, user: User = Depends(require_admin)
-) -> HTMLResponse:
-    """Render the practice administrator dashboard."""
+    request: Request, db: Session = Depends(get_db)
+):
+    """Render the administrator dashboard, redirecting unauthenticated browsers to /login."""
+    user = get_optional_session_user(request, db)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=303)
+    if user.role != UserRole.ADMIN:
+        return RedirectResponse(url="/student", status_code=303)
     return templates.TemplateResponse(
         request,
         "admin/dashboard.html",
@@ -94,8 +119,13 @@ async def login_page(request: Request) -> HTMLResponse:
 
 @app.get("/student", response_class=HTMLResponse, tags=["student"])
 async def student_dashboard(
-    request: Request, user: User = Depends(require_student)
-) -> HTMLResponse:
+    request: Request, db: Session = Depends(get_db)
+):
+    user = get_optional_session_user(request, db)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=303)
+    if user.role != UserRole.STUDENT:
+        return RedirectResponse(url="/admin", status_code=303)
     return templates.TemplateResponse(
         request,
         "student/dashboard.html",

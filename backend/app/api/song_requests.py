@@ -45,13 +45,13 @@ class SongRequestResponse(BaseModel):
     artist_or_channel: str | None
     comment: str | None
     status: RequestStatus
+    media_status: MediaStatus
     reject_reason: str | None
     created_at: datetime
 
 
 class AdminSongRequestResponse(SongRequestResponse):
     track_id: UUID
-    media_status: MediaStatus
     media_original_filename: str | None
     requester_name: str
     requester_email: str
@@ -78,6 +78,7 @@ def response_from_model(song_request: SongRequest) -> SongRequestResponse:
         artist_or_channel=track.artist_or_channel,
         comment=song_request.comment,
         status=song_request.status,
+        media_status=track.media_status,
         reject_reason=song_request.reject_reason,
         created_at=song_request.created_at,
     )
@@ -88,7 +89,6 @@ def admin_response_from_model(song_request: SongRequest) -> AdminSongRequestResp
     return AdminSongRequestResponse(
         **basic.model_dump(),
         track_id=song_request.track.id,
-        media_status=song_request.track.media_status,
         media_original_filename=song_request.track.media_original_filename,
         requester_name=song_request.requester.name,
         requester_email=song_request.requester.email,

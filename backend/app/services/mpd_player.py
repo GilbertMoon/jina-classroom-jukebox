@@ -36,6 +36,7 @@ class MpdPlayer:
         self.client_factory = client_factory
         self._muted = False
         self._volume_before_mute = 30
+        self._loaded_tracks_by_uri: dict[str, Track] = {}
 
     @classmethod
     def from_env(cls) -> "MpdPlayer":
@@ -81,13 +82,15 @@ class MpdPlayer:
         loaded_tracks = tuple(tracks)
         if not loaded_tracks:
             raise PlayerConfigurationError("At least one track is required.")
-        uris = [self._media_uri(track.media_path) for track in loaded_tracks]
+        uri_pairs = [(self._media_uri(track.media_path), track) for track in loaded_tracks]
+        uris = [uri for uri, _ in uri_pairs]
         with self._client() as client:
             client.update()
             self._wait_for_database_update(client)
             client.clear()
             for uri in uris:
                 client.add(uri)
+        self._loaded_tracks_by_uri = {uri: track for uri, track in uri_pairs}
 
     def status(self) -> dict[str, Any]:
         with self._client() as client:
@@ -172,15 +175,27 @@ class MpdPlayer:
         except (TypeError, ValueError):
             return default
 
-    @classmethod
-    def _track_info(cls, song: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
+    def _track_info(self, song: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
         file_name = song.get("file", "")
-        duration = song.get("duration") or song.get("time") or status.get("duration")
+        loaded = self._loaded_tracks_by_uri.get(file_name)
+        duration = (
+            song.get("duration")
+            or song.get("time")
+            or status.get("duration")
+            or (loaded.duration_seconds if loaded else 0)
+        )
         return {
-            "id": song.get("id") or song.get("pos") or file_name,
-            "title": song.get("title") or (Path(file_name).stem if file_name else "재생 중인 곡 없음"),
-            "artist": song.get("artist") or "가수 미입력",
-            "duration_seconds": cls._integer(duration, default=0),
+            "id": (loaded.id if loaded else None)
+            or song.get("id")
+            or song.get("pos")
+            or file_name,
+            "title": song.get("title")
+            or (loaded.title if loaded else None)
+            or (Path(file_name).stem if file_name else "재생 중인 곡 없음"),
+            "artist": song.get("artist")
+            or (loaded.artist if loaded else None)
+            or "가수 미입력",
+            "duration_seconds": self._integer(duration, default=0),
             "media_path": file_name or None,
         }
 
