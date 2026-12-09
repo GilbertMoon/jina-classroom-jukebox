@@ -21,9 +21,11 @@ from backend.app.api.schedules import router as schedules_router
 from backend.app.api.tracks import router as tracks_router
 from backend.app.api.users import router as users_router
 from backend.app.api.wish_list import router as wish_list_router
+from backend.app.config import get_media_root
 from backend.app.database import get_db
 from backend.app.models import User
 from backend.app.models.entities import UserRole
+from backend.app.services.media import cleanup_stale_temp_files
 from backend.app.services.scheduler import start_schedule_service, stop_schedule_service
 from backend.app.services.player import player
 
@@ -33,6 +35,7 @@ APP_DIR = Path(__file__).resolve().parent
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    cleanup_stale_temp_files(get_media_root())
     player.configure_from_env()
     scheduler_enabled = os.getenv("SCHEDULER_ENABLED", "true").lower() == "true"
     if scheduler_enabled:

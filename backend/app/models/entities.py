@@ -89,6 +89,7 @@ class Track(Base):
         default=MediaStatus.NOT_AVAILABLE,
     )
     media_path: Mapped[str | None] = mapped_column(String(1024))
+    source_sha256: Mapped[str | None] = mapped_column(String(64), unique=True)
     sha256: Mapped[str | None] = mapped_column(String(64), unique=True)
     rights_status: Mapped[str | None] = mapped_column(String(50))
     rights_note: Mapped[str | None] = mapped_column(String(500))

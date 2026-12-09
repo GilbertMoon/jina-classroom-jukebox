@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Generator
 from datetime import datetime
+import hashlib
 from pathlib import Path
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -35,6 +36,7 @@ from backend.app.services.media import (
     AudioLoudnessNormalizer,
     MediaInspection,
     MediaProcessingError,
+    cleanup_stale_temp_files,
 )
 from backend.app.services.login_security import login_attempt_limiter
 from backend.app.services.mpd_player import MpdPlayer, MpdSettings
@@ -2122,22 +2124,34 @@ def test_audio_loudness_normalizer_two_pass_and_fallback(tmp_path, monkeypatch) 
 def test_admin_can_download_approved_track_via_ytdlp_and_recovers_on_error(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(
-        media_api.manual_upload_provider,
-        "inspect",
-        lambda path, extension: MediaInspection(duration_seconds=215),
-    )
+    def fake_inspect(path, extension):
+        file_path = Path(path)
+        file_path.write_bytes(file_path.read_bytes() + b"+replaygain")
+        return MediaInspection(duration_seconds=215, gain_db=-4.2)
+
+    monkeypatch.setattr(media_api.manual_upload_provider, "inspect", fake_inspect)
 
     recorded_calls: list[dict] = []
 
-    def fake_download(youtube_url, output_path, **kwargs):
-        recorded_calls.append({"youtube_url": youtube_url, **kwargs})
-        if kwargs.get("title") == "Failing Song":
+    def fake_download_source(youtube_url, destination_dir, **kwargs):
+        if "9bZkp7q19f0" in youtube_url:
+            (Path(destination_dir) / "source.webm.part").write_bytes(b"partial")
             raise MediaProcessingError("network failure")
+        source_file = Path(destination_dir) / "source.webm"
+        source_file.write_bytes(b"ytdlp-raw-source")
+        return source_file
+
+    def fake_normalize(input_path, output_path, extension, **kwargs):
+        recorded_calls.append(
+            {"input_path": Path(input_path), "extension": extension, **kwargs}
+        )
         Path(output_path).write_bytes(b"ytdlp-normalized-mp3")
 
     monkeypatch.setattr(
-        media_api.ytdlp_acquisition_provider, "download_to_mp3", fake_download
+        media_api.ytdlp_acquisition_provider, "download_source", fake_download_source
+    )
+    monkeypatch.setattr(
+        media_api.audio_loudness_normalizer, "normalize", fake_normalize
     )
 
     async def scenario():
@@ -2186,11 +2200,17 @@ def test_admin_can_download_approved_track_via_ytdlp_and_recovers_on_error(
             return good_approved, fail_approved, disabled, succeeded, failed
 
     good_approved, fail_approved, disabled, succeeded, failed = run(scenario())
+    expected_source_hash = hashlib.sha256(b"ytdlp-raw-source").hexdigest()
+    expected_final_bytes = b"ytdlp-normalized-mp3+replaygain"
+    expected_final_hash = hashlib.sha256(expected_final_bytes).hexdigest()
+
     assert disabled.status_code == 503
     assert succeeded.status_code == 200
     assert succeeded.json()["status"] == "READY"
     assert succeeded.json()["loudnorm_applied"] is True
     assert succeeded.json()["duration_seconds"] == 215
+    assert succeeded.json()["source_sha256"] == expected_source_hash
+    assert succeeded.json()["sha256"] == expected_final_hash
     assert failed.status_code == 503
     assert recorded_calls[0]["apply_loudnorm"] is True
 
@@ -2198,6 +2218,14 @@ def test_admin_can_download_approved_track_via_ytdlp_and_recovers_on_error(
         good_track = session.get(Track, UUID(good_approved["track_id"]))
         fail_track = session.get(Track, UUID(fail_approved["track_id"]))
         assert good_track is not None and good_track.media_status == MediaStatus.READY
+        assert good_track.source_sha256 == expected_source_hash
+        assert good_track.sha256 == expected_final_hash
+        assert good_track.media_size_bytes == len(expected_final_bytes)
+        saved_file = media_api.get_media_root() / good_track.media_path
+        assert saved_file.read_bytes() == expected_final_bytes
+        assert [p.name for p in media_api.get_media_root().iterdir()] == [
+            good_track.media_path
+        ]
         assert (
             fail_track is not None
             and fail_track.media_status == MediaStatus.PENDING_ACQUISITION
@@ -2209,6 +2237,8 @@ def test_admin_can_download_approved_track_via_ytdlp_and_recovers_on_error(
         )
         assert audit is not None
         assert audit.payload["loudnorm_applied"] is True
+        assert audit.payload["source_sha256"] == expected_source_hash
+        assert audit.payload["sha256"] == expected_final_hash
 
 
 def test_admin_direct_ytdlp_and_upload_loudnorm(tmp_path, monkeypatch) -> None:
@@ -2218,14 +2248,19 @@ def test_admin_direct_ytdlp_and_upload_loudnorm(tmp_path, monkeypatch) -> None:
         lambda path, extension: MediaInspection(duration_seconds=140),
     )
 
-    def fake_download(youtube_url, output_path, **kwargs):
-        Path(output_path).write_bytes(b"direct-ytdlp-mp3-bytes")
+    def fake_download_source(youtube_url, destination_dir, **kwargs):
+        source_file = Path(destination_dir) / "source.webm"
+        source_file.write_bytes(b"direct-ytdlp-raw-bytes")
+        return source_file
 
     def fake_normalize(input_path, output_path, extension, **kwargs):
-        Path(output_path).write_bytes(b"uploaded-then-normalized")
+        if Path(input_path).read_bytes() == b"direct-ytdlp-raw-bytes":
+            Path(output_path).write_bytes(b"direct-ytdlp-mp3-bytes")
+        else:
+            Path(output_path).write_bytes(b"uploaded-then-normalized")
 
     monkeypatch.setattr(
-        media_api.ytdlp_acquisition_provider, "download_to_mp3", fake_download
+        media_api.ytdlp_acquisition_provider, "download_source", fake_download_source
     )
     monkeypatch.setattr(
         media_api.audio_loudness_normalizer, "normalize", fake_normalize
@@ -2268,12 +2303,265 @@ def test_admin_direct_ytdlp_and_upload_loudnorm(tmp_path, monkeypatch) -> None:
     direct_ytdlp, duplicate_ytdlp, normalized_upload = run(scenario())
     assert direct_ytdlp.status_code == 200
     assert direct_ytdlp.json()["loudnorm_applied"] is True
+    assert (
+        direct_ytdlp.json()["source_sha256"]
+        == hashlib.sha256(b"direct-ytdlp-raw-bytes").hexdigest()
+    )
+    assert (
+        direct_ytdlp.json()["sha256"]
+        == hashlib.sha256(b"direct-ytdlp-mp3-bytes").hexdigest()
+    )
     assert duplicate_ytdlp.status_code == 409
     assert normalized_upload.status_code == 200
     assert normalized_upload.json()["loudnorm_applied"] is True
+    assert (
+        normalized_upload.json()["source_sha256"]
+        == hashlib.sha256(b"raw-local-bytes").hexdigest()
+    )
+    assert (
+        normalized_upload.json()["sha256"]
+        == hashlib.sha256(b"uploaded-then-normalized").hexdigest()
+    )
     with app.state.testing_session() as session:
         uploaded_track = session.get(Track, UUID(normalized_upload.json()["track_id"]))
         assert uploaded_track is not None
         assert (
             tmp_path / "media" / uploaded_track.media_path
         ).read_bytes() == b"uploaded-then-normalized"
+
+
+def test_upload_dual_hash_checks_before_and_after_processing_and_cleans_files(
+    monkeypatch,
+) -> None:
+    def fake_inspect(path, extension):
+        file_path = Path(path)
+        file_path.write_bytes(file_path.read_bytes() + b"+rg")
+        return MediaInspection(duration_seconds=90, gain_db=-3.1)
+
+    normalize_calls = 0
+
+    def fake_normalize(input_path, output_path, extension, **kwargs):
+        nonlocal normalize_calls
+        normalize_calls += 1
+        Path(output_path).write_bytes(b"shared-normalized-audio")
+
+    monkeypatch.setattr(media_api.manual_upload_provider, "inspect", fake_inspect)
+    monkeypatch.setattr(
+        media_api.audio_loudness_normalizer, "normalize", fake_normalize
+    )
+
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            csrf = await login(admin, "admin@example.com", "admin-password")
+            headers = {"X-CSRF-Token": csrf}
+
+            first = await admin.post(
+                "/api/media/direct-upload",
+                headers=headers,
+                data={"title": "Original Track", "apply_loudnorm": "true"},
+                files={"file": ("first.mp3", b"raw-upload-A", "audio/mpeg")},
+            )
+            calls_after_first = normalize_calls
+
+            # 1차 중복 검사: 동일 원본 업로드 시 normalize를 실행하지 않고 차단
+            dup_before_work = await admin.post(
+                "/api/media/direct-upload",
+                headers=headers,
+                data={"title": "Duplicate Raw", "apply_loudnorm": "true"},
+                files={"file": ("first-copy.mp3", b"raw-upload-A", "audio/mpeg")},
+            )
+            calls_after_dup_before = normalize_calls
+
+            # 교차 중복 검사: 이미 저장된 최종 파일을 다시 업로드할 때도 1차에서 차단
+            dup_reupload_final = await admin.post(
+                "/api/media/direct-upload",
+                headers=headers,
+                data={"title": "Reuploaded Final", "apply_loudnorm": "false"},
+                files={
+                    "file": (
+                        "saved-copy.mp3",
+                        b"shared-normalized-audio+rg",
+                        "audio/mpeg",
+                    )
+                },
+            )
+
+            # 2차 중복 검사: 다른 원본이지만 처리 후 최종 저장 파일이 동일하면 차단
+            dup_after_work = await admin.post(
+                "/api/media/direct-upload",
+                headers=headers,
+                data={"title": "Same Output Track", "apply_loudnorm": "true"},
+                files={"file": ("second.mp3", b"raw-upload-B", "audio/mpeg")},
+            )
+            calls_after_dup_after = normalize_calls
+
+            return (
+                first,
+                dup_before_work,
+                dup_reupload_final,
+                dup_after_work,
+                calls_after_first,
+                calls_after_dup_before,
+                calls_after_dup_after,
+            )
+
+    (
+        first,
+        dup_before_work,
+        dup_reupload_final,
+        dup_after_work,
+        calls_after_first,
+        calls_after_dup_before,
+        calls_after_dup_after,
+    ) = run(scenario())
+
+    assert first.status_code == 200
+    assert first.json()["source_sha256"] == hashlib.sha256(b"raw-upload-A").hexdigest()
+    assert (
+        first.json()["sha256"]
+        == hashlib.sha256(b"shared-normalized-audio+rg").hexdigest()
+    )
+    assert dup_before_work.status_code == 409
+    assert calls_after_first == 1
+    assert calls_after_dup_before == 1
+    assert dup_reupload_final.status_code == 409
+    assert dup_after_work.status_code == 409
+    assert calls_after_dup_after == 2
+
+    with app.state.testing_session() as session:
+        tracks = session.scalars(select(Track)).all()
+        assert len(tracks) == 1
+        assert [p.name for p in media_api.get_media_root().iterdir()] == [
+            tracks[0].media_path
+        ]
+
+
+def test_ytdlp_dual_hash_checks_before_and_after_normalize_and_cleans_files(
+    monkeypatch,
+) -> None:
+    def fake_inspect(path, extension):
+        file_path = Path(path)
+        file_path.write_bytes(file_path.read_bytes() + b"+rg")
+        return MediaInspection(duration_seconds=180, gain_db=-2.5)
+
+    def fake_download_source(youtube_url, destination_dir, **kwargs):
+        source_file = Path(destination_dir) / "source.webm"
+        if "3JZ_D3ELwOQ" in youtube_url:
+            source_file.write_bytes(b"yt-raw-different")
+        else:
+            source_file.write_bytes(b"yt-raw-shared")
+        return source_file
+
+    normalize_calls = 0
+
+    def fake_normalize(input_path, output_path, extension, **kwargs):
+        nonlocal normalize_calls
+        normalize_calls += 1
+        Path(output_path).write_bytes(b"yt-final-shared")
+
+    monkeypatch.setattr(media_api.manual_upload_provider, "inspect", fake_inspect)
+    monkeypatch.setattr(
+        media_api.ytdlp_acquisition_provider, "download_source", fake_download_source
+    )
+    monkeypatch.setattr(
+        media_api.audio_loudness_normalizer, "normalize", fake_normalize
+    )
+
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            csrf = await login(admin, "admin@example.com", "admin-password")
+            headers = {"X-CSRF-Token": csrf}
+
+            first = await admin.post(
+                "/api/media/direct-ytdlp",
+                headers=headers,
+                json={
+                    "youtube_url": "https://youtu.be/dQw4w9WgXcQ",
+                    "title": "YT First",
+                    "apply_loudnorm": True,
+                },
+            )
+            calls_after_first = normalize_calls
+
+            # 1차 중복 검사: 다른 YouTube ID지만 원본 파일이 동일 -> normalize 전 차단
+            dup_before_normalize = await admin.post(
+                "/api/media/direct-ytdlp",
+                headers=headers,
+                json={
+                    "youtube_url": "https://youtu.be/9bZkp7q19f0",
+                    "title": "YT Same Raw",
+                    "apply_loudnorm": True,
+                },
+            )
+            calls_after_dup_before = normalize_calls
+
+            # 2차 중복 검사: 원본은 다르지만 변환·태깅 후 최종 저장 파일이 동일 -> 저장 전 차단
+            dup_after_normalize = await admin.post(
+                "/api/media/direct-ytdlp",
+                headers=headers,
+                json={
+                    "youtube_url": "https://youtu.be/3JZ_D3ELwOQ",
+                    "title": "YT Same Final",
+                    "apply_loudnorm": True,
+                },
+            )
+            calls_after_dup_after = normalize_calls
+
+            return (
+                first,
+                dup_before_normalize,
+                dup_after_normalize,
+                calls_after_first,
+                calls_after_dup_before,
+                calls_after_dup_after,
+            )
+
+    (
+        first,
+        dup_before_normalize,
+        dup_after_normalize,
+        calls_after_first,
+        calls_after_dup_before,
+        calls_after_dup_after,
+    ) = run(scenario())
+
+    assert first.status_code == 200
+    assert (
+        first.json()["source_sha256"] == hashlib.sha256(b"yt-raw-shared").hexdigest()
+    )
+    assert first.json()["sha256"] == hashlib.sha256(b"yt-final-shared+rg").hexdigest()
+    assert dup_before_normalize.status_code == 409
+    assert calls_after_first == 1
+    assert calls_after_dup_before == 1
+    assert dup_after_normalize.status_code == 409
+    assert calls_after_dup_after == 2
+
+    with app.state.testing_session() as session:
+        tracks = session.scalars(select(Track)).all()
+        assert len(tracks) == 1
+        assert tracks[0].youtube_video_id == "dQw4w9WgXcQ"
+        assert [p.name for p in media_api.get_media_root().iterdir()] == [
+            tracks[0].media_path
+        ]
+
+
+def test_cleanup_stale_temp_files_removes_only_hidden_temp_artifacts(tmp_path) -> None:
+    real_track = tmp_path / "df4e94a8-cc11-4f45-a229-1298e62d9967.mp3"
+    real_track.write_bytes(b"audio")
+
+    upload_dir = tmp_path / ".upload-stale"
+    upload_dir.mkdir()
+    (upload_dir / "source.mp3").write_bytes(b"tmp")
+
+    ytdlp_dir = tmp_path / ".ytdlp-stale"
+    ytdlp_dir.mkdir()
+    (ytdlp_dir / "source.webm.part").write_bytes(b"partial")
+
+    (tmp_path / ".norm-stale.mp3").write_bytes(b"norm")
+    (tmp_path / ".ytdlp-out-stale.mp3").write_bytes(b"out")
+
+    removed = cleanup_stale_temp_files(tmp_path)
+    assert removed == 4
+    assert [p.name for p in tmp_path.iterdir()] == [real_track.name]

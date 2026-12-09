@@ -33,8 +33,30 @@ class MediaProcessingError(RuntimeError):
     pass
 
 
+STALE_TEMP_PREFIXES = (".upload-", ".norm-", ".ytdlp-", ".ytdlp-out-")
+
+
 def media_filename(track_id: UUID, extension: str) -> str:
     return f"{track_id}{extension}"
+
+
+def cleanup_stale_temp_files(media_root: Path) -> int:
+    """Remove leftover hidden temporary files/directories in media_root."""
+    if not media_root.is_dir():
+        return 0
+    removed = 0
+    for entry in media_root.iterdir():
+        if not entry.name.startswith(STALE_TEMP_PREFIXES):
+            continue
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def tag_replay_gain(path: Path, audio, extension: str) -> float:
@@ -229,7 +251,11 @@ class AudioLoudnessNormalizer:
             *metadata_args,
             str(output_path),
         ]
-        self._run(encode_cmd, timeout_seconds, "음원 변환 및 Loudness 정규화")
+        try:
+            self._run(encode_cmd, timeout_seconds, "음원 변환 및 Loudness 정규화")
+        except Exception:
+            output_path.unlink(missing_ok=True)
+            raise
 
     @staticmethod
     def _run(
@@ -276,6 +302,73 @@ class YtDlpAcquisitionProvider:
             "yt-dlp가 설치되어 있지 않습니다. 가상환경에서 'pip install yt-dlp'를 실행해 주세요."
         )
 
+    def download_source(
+        self,
+        youtube_url: str,
+        destination_dir: Path,
+        *,
+        max_size_mb: int = 50,
+        timeout_seconds: int = 180,
+    ) -> Path:
+        video_id = extract_youtube_video_id(youtube_url)
+        if video_id is None:
+            raise MediaValidationError("올바른 YouTube 영상 주소가 아닙니다.")
+        canonical_url = canonical_youtube_url(video_id)
+        ytdlp_cmd = self._ytdlp_command()
+
+        destination_dir.mkdir(parents=True, exist_ok=True)
+        command = [
+            *ytdlp_cmd,
+            "--no-playlist",
+            "--no-warnings",
+            "--restrict-filenames",
+            "--max-filesize",
+            f"{max(1, max_size_mb)}M",
+            "-f",
+            "bestaudio/best",
+            "-o",
+            str(destination_dir / "source.%(ext)s"),
+            canonical_url,
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                check=False,
+                timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise MediaProcessingError(
+                "yt-dlp 다운로드 시간이 초과되었습니다."
+            ) from exc
+        except OSError as exc:
+            raise MediaProcessingError(
+                "yt-dlp 실행 중 오류가 발생했습니다."
+            ) from exc
+
+        if result.returncode != 0:
+            lines = [
+                line.strip()
+                for line in (result.stderr or result.stdout or "").splitlines()
+                if line.strip()
+            ]
+            reason = lines[-1] if lines else f"exit {result.returncode}"
+            raise MediaProcessingError(f"yt-dlp 다운로드에 실패했습니다: {reason}")
+
+        candidates = sorted(
+            path
+            for path in destination_dir.iterdir()
+            if path.is_file()
+            and not path.name.endswith((".part", ".ytdl", ".temp"))
+        )
+        if not candidates:
+            raise MediaProcessingError(
+                "yt-dlp가 파일 크기 제한을 초과했거나 오디오 파일을 내려받지 못했습니다."
+            )
+        return candidates[0]
+
     def download_to_mp3(
         self,
         youtube_url: str,
@@ -287,70 +380,18 @@ class YtDlpAcquisitionProvider:
         max_size_mb: int = 50,
         timeout_seconds: int = 180,
     ) -> None:
-        video_id = extract_youtube_video_id(youtube_url)
-        if video_id is None:
-            raise MediaValidationError("올바른 YouTube 영상 주소가 아닙니다.")
-        canonical_url = canonical_youtube_url(video_id)
-        ytdlp_cmd = self._ytdlp_command()
-
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(
             prefix=".ytdlp-", dir=output_path.parent
         ) as temp_dir_name:
-            temp_dir = Path(temp_dir_name)
-            command = [
-                *ytdlp_cmd,
-                "--no-playlist",
-                "--no-warnings",
-                "--restrict-filenames",
-                "--max-filesize",
-                f"{max(1, max_size_mb)}M",
-                "-f",
-                "bestaudio/best",
-                "-o",
-                str(temp_dir / "source.%(ext)s"),
-                canonical_url,
-            ]
-            try:
-                result = subprocess.run(
-                    command,
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
-                    check=False,
-                    timeout=timeout_seconds,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise MediaProcessingError(
-                    "yt-dlp 다운로드 시간이 초과되었습니다."
-                ) from exc
-            except OSError as exc:
-                raise MediaProcessingError(
-                    "yt-dlp 실행 중 오류가 발생했습니다."
-                ) from exc
-
-            if result.returncode != 0:
-                lines = [
-                    line.strip()
-                    for line in (result.stderr or result.stdout or "").splitlines()
-                    if line.strip()
-                ]
-                reason = lines[-1] if lines else f"exit {result.returncode}"
-                raise MediaProcessingError(f"yt-dlp 다운로드에 실패했습니다: {reason}")
-
-            candidates = sorted(
-                path
-                for path in temp_dir.iterdir()
-                if path.is_file()
-                and not path.name.endswith((".part", ".ytdl", ".temp"))
+            source_path = self.download_source(
+                youtube_url,
+                Path(temp_dir_name),
+                max_size_mb=max_size_mb,
+                timeout_seconds=timeout_seconds,
             )
-            if not candidates:
-                raise MediaProcessingError(
-                    "yt-dlp가 파일 크기 제한을 초과했거나 오디오 파일을 내려받지 못했습니다."
-                )
-
             self.normalizer.normalize(
-                candidates[0],
+                source_path,
                 output_path,
                 ".mp3",
                 apply_loudnorm=apply_loudnorm,
