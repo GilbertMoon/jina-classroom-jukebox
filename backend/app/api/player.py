@@ -1,10 +1,12 @@
 from enum import StrEnum
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from backend.app.auth_dependencies import (
     AdminUser,
@@ -13,11 +15,22 @@ from backend.app.auth_dependencies import (
     DatabaseSession,
 )
 from backend.app.database import get_db
-from backend.app.models import ControlAuditLog, PlaybackEvent
+from backend.app.models import (
+    ControlAuditLog,
+    PlaybackEvent,
+    Playlist,
+    PlaylistItem,
+    Track as TrackModel,
+)
 from backend.app.services.emergency import (
     is_emergency_stopped, playback_lock, set_emergency_stopped,
 )
-from backend.app.services.player import PlayerError, player
+from backend.app.services.player import (
+    PlayerConfigurationError,
+    PlayerError,
+    Track as PlayerTrack,
+    player,
+)
 from backend.app.services.scheduler import job_scheduler
 
 
@@ -31,11 +44,56 @@ router = APIRouter(prefix="/api/player", tags=["player"])
 def run_player_command(command, *args):
     try:
         return command(*args)
+    except PlayerConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="재생할 음원 경로가 MPD 음악 폴더 설정과 맞지 않습니다.",
+        ) from exc
     except PlayerError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="오디오 재생 서버에 연결할 수 없습니다.",
         ) from exc
+
+
+def load_playlist_tracks(playlist: Playlist) -> None:
+    ordered_items = sorted(playlist.items, key=lambda item: item.position)
+    player.load_playlist(
+        PlayerTrack(
+            id=str(item.track.id),
+            title=item.track.title,
+            artist=item.track.artist_or_channel or "가수 미입력",
+            duration_seconds=item.track.duration_seconds or 0,
+            media_path=item.track.media_path,
+        )
+        for item in ordered_items
+    )
+
+
+def enrich_player_status(state: dict[str, Any], db: Session) -> dict[str, Any]:
+    for key in ("current_track", "next_track"):
+        track_info = state.get(key)
+        if not isinstance(track_info, dict):
+            continue
+        media_path = track_info.get("media_path")
+        if not media_path:
+            continue
+        stem = Path(str(media_path)).stem
+        try:
+            track_uuid = UUID(stem)
+        except ValueError:
+            continue
+        track = db.get(TrackModel, track_uuid)
+        if track is None:
+            continue
+        if track_info.get("title") in ("", stem, "재생 중인 곡 없음"):
+            track_info["title"] = track.title
+        if (
+            track_info.get("artist") in ("", "가수 미입력")
+            and track.artist_or_channel
+        ):
+            track_info["artist"] = track.artist_or_channel
+    return state
 
 
 class PlayerAction(StrEnum):
@@ -116,8 +174,8 @@ def update_emergency(request: EmergencyRequest, user: AdminUserWithCsrf, db: Dat
 
 
 @router.get("/status")
-def read_status(user: CurrentUser):
-    return run_player_command(player.status)
+def read_status(user: CurrentUser, db: Session = Depends(get_db)):
+    return enrich_player_status(run_player_command(player.status), db)
 
 
 @router.get("/health")
@@ -152,7 +210,19 @@ def control_player(
     with playback_lock:
         if request.action != PlayerAction.STOP and is_emergency_stopped(db):
             raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
-        result = run_player_command(actions[request.action])
+        if request.action == PlayerAction.PLAY and player.backend_name == "mpd":
+            current_status = run_player_command(player.status)
+            if not current_status.get("current_track", {}).get("media_path"):
+                active_playlist = db.scalar(
+                    select(Playlist)
+                    .options(
+                        selectinload(Playlist.items).selectinload(PlaylistItem.track)
+                    )
+                    .where(Playlist.is_active.is_(True))
+                )
+                if active_playlist is not None and active_playlist.items:
+                    run_player_command(load_playlist_tracks, active_playlist)
+        result = enrich_player_status(run_player_command(actions[request.action]), db)
     db.add(
         ControlAuditLog(
             admin_id=user.id,
@@ -173,7 +243,9 @@ def update_volume(
     with playback_lock:
         if is_emergency_stopped(db):
             raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
-        result = run_player_command(player.set_volume, request.volume)
+        result = enrich_player_status(
+            run_player_command(player.set_volume, request.volume), db
+        )
     db.add(
         ControlAuditLog(
             admin_id=user.id,
@@ -194,7 +266,9 @@ def update_mute(
     with playback_lock:
         if is_emergency_stopped(db) and not request.muted:
             raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
-        result = run_player_command(player.set_muted, request.muted)
+        result = enrich_player_status(
+            run_player_command(player.set_muted, request.muted), db
+        )
     db.add(
         ControlAuditLog(
             admin_id=user.id,

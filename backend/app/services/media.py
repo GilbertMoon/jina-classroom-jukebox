@@ -1,8 +1,13 @@
 from dataclasses import dataclass
+import importlib.util
+import json
+import math
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 from typing import Protocol
 from uuid import UUID
 
@@ -12,12 +17,19 @@ from mutagen.id3 import TXXX
 from mutagen.mp3 import MP3
 from mutagen.oggvorbis import OggVorbis
 
+from backend.app.config import get_loudnorm_targets
+from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
+
 
 class MediaValidationError(ValueError):
     pass
 
 
 class MediaAnalyzerUnavailable(RuntimeError):
+    pass
+
+
+class MediaProcessingError(RuntimeError):
     pass
 
 
@@ -96,4 +108,258 @@ class ManualUploadProvider:
         return MediaInspection(duration_seconds=duration, gain_db=gain_db)
 
 
+class AudioLoudnessNormalizer:
+    """Normalize audio tracks to a consistent EBU R128 loudness using ffmpeg."""
+
+    codec_args = {
+        ".mp3": ["-c:a", "libmp3lame", "-b:a", "192k", "-ar", "44100"],
+        ".ogg": ["-c:a", "libvorbis", "-q:a", "5", "-ar", "44100"],
+        ".flac": ["-c:a", "flac", "-ar", "44100"],
+    }
+
+    _json_pattern = re.compile(r'\{[^{}]*"input_i"[^{}]*\}', re.DOTALL)
+    _required_keys = (
+        "input_i",
+        "input_tp",
+        "input_lra",
+        "input_thresh",
+        "target_offset",
+    )
+
+    @classmethod
+    def parse_measurements(cls, stderr_text: str) -> dict[str, str] | None:
+        matches = cls._json_pattern.findall(stderr_text)
+        if not matches:
+            return None
+        try:
+            parsed = json.loads(matches[-1])
+        except json.JSONDecodeError:
+            return None
+        measurements: dict[str, str] = {}
+        for key in cls._required_keys:
+            raw = parsed.get(key)
+            if raw is None:
+                return None
+            try:
+                numeric = float(raw)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(numeric):
+                return None
+            measurements[key] = f"{numeric:.2f}"
+        return measurements
+
+    def _find_ffmpeg(self) -> str:
+        ffmpeg_path = shutil.which("ffmpeg")
+        if not ffmpeg_path:
+            raise MediaProcessingError(
+                "ffmpeg가 설치되어 있지 않습니다. WSL/Ubuntu에서 'sudo apt install -y ffmpeg'를 실행해 주세요."
+            )
+        return ffmpeg_path
+
+    def normalize(
+        self,
+        input_path: Path,
+        output_path: Path,
+        extension: str,
+        *,
+        apply_loudnorm: bool = True,
+        title: str | None = None,
+        artist: str | None = None,
+        timeout_seconds: int = 180,
+    ) -> None:
+        codec = self.codec_args.get(extension)
+        if codec is None:
+            raise MediaValidationError("MP3, OGG 또는 FLAC 파일만 처리할 수 있습니다.")
+        ffmpeg = self._find_ffmpeg()
+        target_i, target_tp, target_lra = get_loudnorm_targets()
+
+        filter_args: list[str] = []
+        if apply_loudnorm:
+            measure_cmd = [
+                ffmpeg,
+                "-nostdin",
+                "-hide_banner",
+                "-nostats",
+                "-i",
+                str(input_path),
+                "-vn",
+                "-af",
+                f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json",
+                "-f",
+                "null",
+                "-",
+            ]
+            measure = self._run(measure_cmd, timeout_seconds, "음량 분석")
+            measured = self.parse_measurements(measure.stderr)
+            if measured is not None:
+                loudnorm_filter = (
+                    f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}"
+                    f":measured_I={measured['input_i']}"
+                    f":measured_TP={measured['input_tp']}"
+                    f":measured_LRA={measured['input_lra']}"
+                    f":measured_thresh={measured['input_thresh']}"
+                    f":offset={measured['target_offset']}"
+                    f":linear=true"
+                )
+            else:
+                loudnorm_filter = (
+                    f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}"
+                )
+            filter_args = ["-af", loudnorm_filter]
+
+        metadata_args: list[str] = []
+        if title:
+            metadata_args.extend(["-metadata", f"title={title}"])
+        if artist:
+            metadata_args.extend(["-metadata", f"artist={artist}"])
+
+        encode_cmd = [
+            ffmpeg,
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(input_path),
+            "-vn",
+            *filter_args,
+            *codec,
+            *metadata_args,
+            str(output_path),
+        ]
+        self._run(encode_cmd, timeout_seconds, "음원 변환 및 Loudness 정규화")
+
+    @staticmethod
+    def _run(
+        command: list[str], timeout_seconds: int, action_label: str
+    ) -> subprocess.CompletedProcess[str]:
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                check=False,
+                timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise MediaProcessingError(
+                f"{action_label} 시간이 초과되었습니다."
+            ) from exc
+        except OSError as exc:
+            raise MediaProcessingError(
+                f"{action_label} 실행 중 오류가 발생했습니다."
+            ) from exc
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip().splitlines()
+            reason = detail[-1] if detail else f"exit {result.returncode}"
+            raise MediaProcessingError(f"{action_label}에 실패했습니다: {reason}")
+        return result
+
+
+class YtDlpAcquisitionProvider:
+    """Download an approved YouTube audio track via yt-dlp and normalize loudness."""
+
+    def __init__(self, normalizer: AudioLoudnessNormalizer) -> None:
+        self.normalizer = normalizer
+
+    @staticmethod
+    def _ytdlp_command() -> list[str]:
+        binary = shutil.which("yt-dlp")
+        if binary:
+            return [binary]
+        if importlib.util.find_spec("yt_dlp") is not None:
+            return [sys.executable, "-m", "yt_dlp"]
+        raise MediaProcessingError(
+            "yt-dlp가 설치되어 있지 않습니다. 가상환경에서 'pip install yt-dlp'를 실행해 주세요."
+        )
+
+    def download_to_mp3(
+        self,
+        youtube_url: str,
+        output_path: Path,
+        *,
+        apply_loudnorm: bool = True,
+        title: str | None = None,
+        artist: str | None = None,
+        max_size_mb: int = 50,
+        timeout_seconds: int = 180,
+    ) -> None:
+        video_id = extract_youtube_video_id(youtube_url)
+        if video_id is None:
+            raise MediaValidationError("올바른 YouTube 영상 주소가 아닙니다.")
+        canonical_url = canonical_youtube_url(video_id)
+        ytdlp_cmd = self._ytdlp_command()
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix=".ytdlp-", dir=output_path.parent
+        ) as temp_dir_name:
+            temp_dir = Path(temp_dir_name)
+            command = [
+                *ytdlp_cmd,
+                "--no-playlist",
+                "--no-warnings",
+                "--restrict-filenames",
+                "--max-filesize",
+                f"{max(1, max_size_mb)}M",
+                "-f",
+                "bestaudio/best",
+                "-o",
+                str(temp_dir / "source.%(ext)s"),
+                canonical_url,
+            ]
+            try:
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    check=False,
+                    timeout=timeout_seconds,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise MediaProcessingError(
+                    "yt-dlp 다운로드 시간이 초과되었습니다."
+                ) from exc
+            except OSError as exc:
+                raise MediaProcessingError(
+                    "yt-dlp 실행 중 오류가 발생했습니다."
+                ) from exc
+
+            if result.returncode != 0:
+                lines = [
+                    line.strip()
+                    for line in (result.stderr or result.stdout or "").splitlines()
+                    if line.strip()
+                ]
+                reason = lines[-1] if lines else f"exit {result.returncode}"
+                raise MediaProcessingError(f"yt-dlp 다운로드에 실패했습니다: {reason}")
+
+            candidates = sorted(
+                path
+                for path in temp_dir.iterdir()
+                if path.is_file()
+                and not path.name.endswith((".part", ".ytdl", ".temp"))
+            )
+            if not candidates:
+                raise MediaProcessingError(
+                    "yt-dlp가 파일 크기 제한을 초과했거나 오디오 파일을 내려받지 못했습니다."
+                )
+
+            self.normalizer.normalize(
+                candidates[0],
+                output_path,
+                ".mp3",
+                apply_loudnorm=apply_loudnorm,
+                title=title,
+                artist=artist,
+                timeout_seconds=timeout_seconds,
+            )
+
+
 manual_upload_provider = ManualUploadProvider()
+audio_loudness_normalizer = AudioLoudnessNormalizer()
+ytdlp_acquisition_provider = YtDlpAcquisitionProvider(audio_loudness_normalizer)

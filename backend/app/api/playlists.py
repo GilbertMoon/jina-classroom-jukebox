@@ -5,6 +5,11 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import selectinload
 
+from backend.app.api.player import (
+    enrich_player_status,
+    load_playlist_tracks,
+    run_player_command,
+)
 from backend.app.auth_dependencies import (
     AdminUserWithCsrf,
     CurrentUser,
@@ -12,6 +17,8 @@ from backend.app.auth_dependencies import (
 )
 from backend.app.models import ControlAuditLog, Playlist, PlaylistItem, Schedule, Track
 from backend.app.models.entities import MediaStatus
+from backend.app.services.emergency import is_emergency_stopped, playback_lock
+from backend.app.services.player import player
 
 
 router = APIRouter(prefix="/api/playlists", tags=["playlists"])
@@ -235,3 +242,45 @@ async def activate_playlist(
     )
     db.commit()
     return response_from_playlist(playlist)
+
+
+@router.post("/{playlist_id}/play")
+def play_playlist_now(
+    playlist_id: UUID,
+    user: AdminUserWithCsrf,
+    db: DatabaseSession,
+):
+    playlist = db.scalar(playlist_query().where(Playlist.id == playlist_id))
+    if playlist is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="플레이리스트를 찾을 수 없습니다.",
+        )
+    if not playlist.items:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="곡이 없는 플레이리스트는 재생할 수 없습니다.",
+        )
+
+    with playback_lock:
+        if is_emergency_stopped(db):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="비상 정지를 먼저 해제해 주세요.",
+            )
+        run_player_command(load_playlist_tracks, playlist)
+        result = enrich_player_status(run_player_command(player.play), db)
+
+    db.add(
+        ControlAuditLog(
+            admin_id=user.id,
+            action="playlist.play",
+            payload={
+                "playlist_id": str(playlist.id),
+                "name": playlist.name,
+                "track_count": len(playlist.items),
+            },
+        )
+    )
+    db.commit()
+    return result

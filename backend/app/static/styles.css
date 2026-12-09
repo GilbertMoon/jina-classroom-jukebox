@@ -58,6 +58,43 @@ body {
 .request-status-approved { background: #15803d; }
 .request-status-rejected { background: #b91c1c; }
 
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.filter-pills .btn.is-active {
+  background: rgba(76, 230, 226, 0.18);
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+.direct-upload-panel {
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px dashed rgba(76, 230, 226, 0.35);
+}
+
+.direct-upload-panel summary {
+  color: var(--cyan);
+  cursor: pointer;
+  list-style: none;
+}
+
+.direct-upload-panel summary::-webkit-details-marker {
+  display: none;
+}
+
+.inline-action-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.inline-action-form .form-control {
+  flex: 1 1 14rem;
+}
+
 .playlist-queue {
   display: grid;
   gap: 0.5rem;

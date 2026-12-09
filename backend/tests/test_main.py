@@ -30,7 +30,12 @@ from backend.app.models import (
 )
 from backend.app.models.entities import MediaStatus, RequestStatus, UserRole
 from backend.app.security import hash_password
-from backend.app.services.media import MediaInspection
+from backend.app.services import media as media_service
+from backend.app.services.media import (
+    AudioLoudnessNormalizer,
+    MediaInspection,
+    MediaProcessingError,
+)
 from backend.app.services.login_security import login_attempt_limiter
 from backend.app.services.mpd_player import MpdPlayer, MpdSettings
 from backend.app.services.player import (
@@ -44,6 +49,9 @@ from backend.app.services.scheduler import schedule_runner
 def isolated_database(tmp_path, monkeypatch) -> Generator[None, None, None]:
     monkeypatch.setenv("MEDIA_ROOT", str(tmp_path / "media"))
     monkeypatch.setenv("MAX_MEDIA_SIZE_MB", "50")
+    monkeypatch.setenv("YTDLP_ENABLED", "true")
+    monkeypatch.setenv("LOUDNORM_ENABLED", "true")
+    monkeypatch.setenv("LOUDNORM_ON_UPLOAD", "false")
     engine = create_engine(
         "sqlite+pysqlite:///:memory:",
         connect_args={"check_same_thread": False},
@@ -1834,3 +1842,438 @@ def test_slow_player_backend_does_not_block_other_requests() -> None:
     assert (fast_code, slow_code) == (200, 200)
     assert total >= 1.0
     assert fast_elapsed < 0.6, f"health check waited {fast_elapsed:.2f}s behind the player call"
+
+
+def test_admin_can_play_playlist_immediately_and_empty_playlist_is_rejected() -> None:
+    track_id = add_track("Instant Song", MediaStatus.READY)
+
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            csrf = await login(admin, "admin@example.com", "admin-password")
+            empty_created = await admin.post(
+                "/api/playlists",
+                headers={"X-CSRF-Token": csrf},
+                json={"name": "Empty Mix"},
+            )
+            ready_created = await admin.post(
+                "/api/playlists",
+                headers={"X-CSRF-Token": csrf},
+                json={"name": "Instant Mix"},
+            )
+            ready_id = ready_created.json()["id"]
+            await admin.put(
+                f"/api/playlists/{ready_id}/items",
+                headers={"X-CSRF-Token": csrf},
+                json={"track_ids": [str(track_id)]},
+            )
+            empty_play = await admin.post(
+                f"/api/playlists/{empty_created.json()['id']}/play",
+                headers={"X-CSRF-Token": csrf},
+            )
+            no_csrf = await admin.post(f"/api/playlists/{ready_id}/play")
+            played = await admin.post(
+                f"/api/playlists/{ready_id}/play",
+                headers={"X-CSRF-Token": csrf},
+            )
+            await admin.put(
+                "/api/player/emergency",
+                headers={"X-CSRF-Token": csrf},
+                json={"enabled": True},
+            )
+            blocked_by_emergency = await admin.post(
+                f"/api/playlists/{ready_id}/play",
+                headers={"X-CSRF-Token": csrf},
+            )
+        async with AsyncClient(transport=transport, base_url="http://test") as student:
+            student_csrf = await login(student, "student@example.com", "student-password")
+            student_play = await student.post(
+                f"/api/playlists/{ready_id}/play",
+                headers={"X-CSRF-Token": student_csrf},
+            )
+        return empty_play, no_csrf, student_play, played, blocked_by_emergency
+
+    empty_play, no_csrf, student_play, played, blocked_by_emergency = run(scenario())
+    assert empty_play.status_code == 409
+    assert no_csrf.status_code == 403
+    assert student_play.status_code == 403
+    assert played.status_code == 200
+    assert played.json()["playback_state"] == "playing"
+    assert played.json()["current_track"]["title"] == "Instant Song"
+    assert blocked_by_emergency.status_code == 409
+
+    with app.state.testing_session() as session:
+        audit = session.scalar(
+            select(ControlAuditLog).where(ControlAuditLog.action == "playlist.play")
+        )
+        assert audit is not None
+
+
+def test_player_play_loads_active_playlist_and_resolves_tagless_uuid_title(
+    tmp_path,
+) -> None:
+    music_root = tmp_path / "music"
+    music_root.mkdir()
+    with app.state.testing_session() as session:
+        admin = session.scalar(select(User).where(User.role == UserRole.ADMIN))
+        track = Track(
+            title="Tagless Classroom BGM",
+            artist_or_channel="AX2 Band",
+            duration_seconds=95,
+            media_status=MediaStatus.READY,
+        )
+        session.add(track)
+        session.flush()
+        audio_file = music_root / f"{track.id}.mp3"
+        audio_file.touch()
+        track.media_path = audio_file.name
+        playlist = Playlist(name="Active WSL Mix", is_active=True, created_by=admin.id)
+        playlist.items = [PlaylistItem(track=track, position=1)]
+        session.add(playlist)
+        session.commit()
+        expected_uri = f"{track.id}.mp3"
+
+    class TaglessMpdClient(FakeMpdClient):
+        def playlistinfo(self):
+            return [
+                {
+                    "file": uri,
+                    "duration": "95.0",
+                    "pos": str(index),
+                    "id": str(index + 1),
+                }
+                for index, uri in enumerate(self.state.get("playlist", []))
+            ]
+
+    state = {"playlist": [], "state": "stop", "song": 0, "volume": 30}
+    mpd_player = MpdPlayer(
+        MpdSettings("127.0.0.1", 6600, None, 1, music_root),
+        client_factory=lambda: TaglessMpdClient(state),
+    )
+    player.use_backend(mpd_player, "mpd")
+
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            csrf = await login(admin, "admin@example.com", "admin-password")
+            return await admin.post(
+                "/api/player/control",
+                headers={"X-CSRF-Token": csrf},
+                json={"action": "play"},
+            )
+
+    response = run(scenario())
+    assert response.status_code == 200
+    body = response.json()
+    assert state["playlist"] == [expected_uri]
+    assert body["playback_state"] == "playing"
+    assert body["current_track"]["title"] == "Tagless Classroom BGM"
+    assert body["current_track"]["artist"] == "AX2 Band"
+
+
+def test_admin_can_directly_upload_authorized_audio(monkeypatch) -> None:
+    monkeypatch.setattr(
+        media_api.manual_upload_provider,
+        "inspect",
+        lambda path, extension: MediaInspection(duration_seconds=87),
+    )
+
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as student:
+            student_csrf = await login(student, "student@example.com", "student-password")
+            student_attempt = await student.post(
+                "/api/media/direct-upload",
+                headers={"X-CSRF-Token": student_csrf},
+                data={"title": "Blocked BGM"},
+                files={"file": ("bgm.mp3", b"direct-bgm-bytes", "audio/mpeg")},
+            )
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            admin_csrf = await login(admin, "admin@example.com", "admin-password")
+            no_csrf = await admin.post(
+                "/api/media/direct-upload",
+                data={"title": "No CSRF BGM"},
+                files={"file": ("bgm.mp3", b"direct-bgm-bytes", "audio/mpeg")},
+            )
+            no_rights = await admin.post(
+                "/api/media/direct-upload",
+                headers={"X-CSRF-Token": admin_csrf},
+                data={"title": "Unconfirmed BGM", "rights_confirmed": "false"},
+                files={"file": ("bgm.mp3", b"direct-bgm-bytes", "audio/mpeg")},
+            )
+            uploaded = await admin.post(
+                "/api/media/direct-upload",
+                headers={"X-CSRF-Token": admin_csrf},
+                data={
+                    "title": "Classroom Direct BGM",
+                    "artist_or_channel": "AX2 Studio",
+                },
+                files={"file": ("bgm.mp3", b"direct-bgm-bytes", "audio/mpeg")},
+            )
+            duplicate = await admin.post(
+                "/api/media/direct-upload",
+                headers={"X-CSRF-Token": admin_csrf},
+                data={"title": "Duplicate Direct BGM"},
+                files={"file": ("bgm-copy.mp3", b"direct-bgm-bytes", "audio/mpeg")},
+            )
+            ready_tracks = await admin.get("/api/tracks")
+            return student_attempt, no_csrf, no_rights, uploaded, duplicate, ready_tracks
+
+    student_attempt, no_csrf, no_rights, uploaded, duplicate, ready_tracks = run(
+        scenario()
+    )
+    assert student_attempt.status_code == 403
+    assert no_csrf.status_code == 403
+    assert no_rights.status_code == 422
+    assert uploaded.status_code == 200
+    assert uploaded.json()["status"] == "READY"
+    assert uploaded.json()["duration_seconds"] == 87
+    assert duplicate.status_code == 409
+    assert [item["title"] for item in ready_tracks.json()] == ["Classroom Direct BGM"]
+
+    with app.state.testing_session() as session:
+        tracks = session.scalars(select(Track)).all()
+        assert len(tracks) == 1
+        audit = session.scalar(
+            select(ControlAuditLog).where(
+                ControlAuditLog.action == "media.direct_upload"
+            )
+        )
+        assert audit is not None
+
+
+def test_dashboard_pages_redirect_by_authentication_and_role() -> None:
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as anon:
+            anon_admin = await anon.get("/admin")
+            anon_student = await anon.get("/student")
+        async with AsyncClient(transport=transport, base_url="http://test") as student:
+            await login(student, "student@example.com", "student-password")
+            student_admin = await student.get("/admin")
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            await login(admin, "admin@example.com", "admin-password")
+            admin_student = await admin.get("/student")
+        return anon_admin, anon_student, student_admin, admin_student
+
+    anon_admin, anon_student, student_admin, admin_student = run(scenario())
+    assert anon_admin.status_code == 303
+    assert anon_admin.headers["location"] == "/login"
+    assert anon_student.status_code == 303
+    assert anon_student.headers["location"] == "/login"
+    assert student_admin.status_code == 403
+    assert admin_student.status_code == 403
+
+
+def test_audio_loudness_normalizer_two_pass_and_fallback(tmp_path, monkeypatch) -> None:
+    calls: list[list[str]] = []
+
+    class FakeCompleted:
+        def __init__(self, returncode=0, stderr=""):
+            self.returncode = returncode
+            self.stderr = stderr
+            self.stdout = ""
+
+    sample_json = """
+    {
+      "input_i" : "-21.40",
+      "input_tp" : "-2.10",
+      "input_lra" : "6.80",
+      "input_thresh" : "-31.60",
+      "target_offset" : "0.25"
+    }
+    """
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if "-f" in command and "null" in command:
+            return FakeCompleted(0, sample_json)
+        Path(command[-1]).write_bytes(b"normalized-mp3-bytes")
+        return FakeCompleted(0, "")
+
+    monkeypatch.setattr(media_service.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(media_service.subprocess, "run", fake_run)
+
+    source = tmp_path / "in.mp3"
+    source.write_bytes(b"raw")
+    dest = tmp_path / "out.mp3"
+
+    normalizer = AudioLoudnessNormalizer()
+    normalizer.normalize(
+        source, dest, ".mp3", apply_loudnorm=True, title="Morning Song", artist="AX2"
+    )
+
+    assert len(calls) == 2
+    assert "print_format=json" in calls[0][calls[0].index("-af") + 1]
+    pass2_filter = calls[1][calls[1].index("-af") + 1]
+    assert "measured_I=-21.40" in pass2_filter
+    assert "linear=true" in pass2_filter
+    assert "title=Morning Song" in calls[1]
+    assert "artist=AX2" in calls[1]
+    assert dest.read_bytes() == b"normalized-mp3-bytes"
+    assert (
+        AudioLoudnessNormalizer.parse_measurements(
+            '{"input_i":"-inf","input_tp":"-inf","input_lra":"0","input_thresh":"-inf","target_offset":"0"}'
+        )
+        is None
+    )
+
+
+def test_admin_can_download_approved_track_via_ytdlp_and_recovers_on_error(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        media_api.manual_upload_provider,
+        "inspect",
+        lambda path, extension: MediaInspection(duration_seconds=215),
+    )
+
+    recorded_calls: list[dict] = []
+
+    def fake_download(youtube_url, output_path, **kwargs):
+        recorded_calls.append({"youtube_url": youtube_url, **kwargs})
+        if kwargs.get("title") == "Failing Song":
+            raise MediaProcessingError("network failure")
+        Path(output_path).write_bytes(b"ytdlp-normalized-mp3")
+
+    monkeypatch.setattr(
+        media_api.ytdlp_acquisition_provider, "download_to_mp3", fake_download
+    )
+
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as student:
+            student_csrf = await login(student, "student@example.com", "student-password")
+            good_req = await create_student_request(
+                student, student_csrf, video_id="dQw4w9WgXcQ", title="Good Song"
+            )
+            fail_req = await create_student_request(
+                student, student_csrf, video_id="9bZkp7q19f0", title="Failing Song"
+            )
+
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            admin_csrf = await login(admin, "admin@example.com", "admin-password")
+            good_approved = await approve_request(admin, admin_csrf, good_req["id"])
+            fail_approved = await approve_request(admin, admin_csrf, fail_req["id"])
+
+            monkeypatch.setenv("YTDLP_ENABLED", "false")
+            disabled = await admin.post(
+                "/api/media/ytdlp",
+                headers={"X-CSRF-Token": admin_csrf},
+                json={
+                    "track_id": good_approved["track_id"],
+                    "apply_loudnorm": True,
+                },
+            )
+            monkeypatch.setenv("YTDLP_ENABLED", "true")
+
+            succeeded = await admin.post(
+                "/api/media/ytdlp",
+                headers={"X-CSRF-Token": admin_csrf},
+                json={
+                    "track_id": good_approved["track_id"],
+                    "apply_loudnorm": True,
+                },
+            )
+            failed = await admin.post(
+                "/api/media/ytdlp",
+                headers={"X-CSRF-Token": admin_csrf},
+                json={
+                    "track_id": fail_approved["track_id"],
+                    "apply_loudnorm": True,
+                },
+            )
+            return good_approved, fail_approved, disabled, succeeded, failed
+
+    good_approved, fail_approved, disabled, succeeded, failed = run(scenario())
+    assert disabled.status_code == 503
+    assert succeeded.status_code == 200
+    assert succeeded.json()["status"] == "READY"
+    assert succeeded.json()["loudnorm_applied"] is True
+    assert succeeded.json()["duration_seconds"] == 215
+    assert failed.status_code == 503
+    assert recorded_calls[0]["apply_loudnorm"] is True
+
+    with app.state.testing_session() as session:
+        good_track = session.get(Track, UUID(good_approved["track_id"]))
+        fail_track = session.get(Track, UUID(fail_approved["track_id"]))
+        assert good_track is not None and good_track.media_status == MediaStatus.READY
+        assert (
+            fail_track is not None
+            and fail_track.media_status == MediaStatus.PENDING_ACQUISITION
+        )
+        audit = session.scalar(
+            select(ControlAuditLog).where(
+                ControlAuditLog.action == "media.ytdlp_download"
+            )
+        )
+        assert audit is not None
+        assert audit.payload["loudnorm_applied"] is True
+
+
+def test_admin_direct_ytdlp_and_upload_loudnorm(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        media_api.manual_upload_provider,
+        "inspect",
+        lambda path, extension: MediaInspection(duration_seconds=140),
+    )
+
+    def fake_download(youtube_url, output_path, **kwargs):
+        Path(output_path).write_bytes(b"direct-ytdlp-mp3-bytes")
+
+    def fake_normalize(input_path, output_path, extension, **kwargs):
+        Path(output_path).write_bytes(b"uploaded-then-normalized")
+
+    monkeypatch.setattr(
+        media_api.ytdlp_acquisition_provider, "download_to_mp3", fake_download
+    )
+    monkeypatch.setattr(
+        media_api.audio_loudness_normalizer, "normalize", fake_normalize
+    )
+
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            csrf = await login(admin, "admin@example.com", "admin-password")
+            direct_ytdlp = await admin.post(
+                "/api/media/direct-ytdlp",
+                headers={"X-CSRF-Token": csrf},
+                json={
+                    "youtube_url": "https://youtu.be/dQw4w9WgXcQ",
+                    "title": "Direct YouTube BGM",
+                    "artist_or_channel": "Classroom Channel",
+                    "apply_loudnorm": True,
+                },
+            )
+            duplicate_ytdlp = await admin.post(
+                "/api/media/direct-ytdlp",
+                headers={"X-CSRF-Token": csrf},
+                json={
+                    "youtube_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    "title": "Direct YouTube BGM",
+                    "apply_loudnorm": True,
+                },
+            )
+            normalized_upload = await admin.post(
+                "/api/media/direct-upload",
+                headers={"X-CSRF-Token": csrf},
+                data={
+                    "title": "Normalized Local BGM",
+                    "apply_loudnorm": "true",
+                },
+                files={"file": ("local.mp3", b"raw-local-bytes", "audio/mpeg")},
+            )
+            return direct_ytdlp, duplicate_ytdlp, normalized_upload
+
+    direct_ytdlp, duplicate_ytdlp, normalized_upload = run(scenario())
+    assert direct_ytdlp.status_code == 200
+    assert direct_ytdlp.json()["loudnorm_applied"] is True
+    assert duplicate_ytdlp.status_code == 409
+    assert normalized_upload.status_code == 200
+    assert normalized_upload.json()["loudnorm_applied"] is True
+    with app.state.testing_session() as session:
+        uploaded_track = session.get(Track, UUID(normalized_upload.json()["track_id"]))
+        assert uploaded_track is not None
+        assert (
+            tmp_path / "media" / uploaded_track.media_path
+        ).read_bytes() == b"uploaded-then-normalized"

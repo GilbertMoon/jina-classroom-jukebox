@@ -16,9 +16,15 @@ form.addEventListener("submit", async (event) => {
         password: form.password.value,
       }),
     });
-    const payload = await response.json();
+    const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(payload.detail || "로그인에 실패했습니다.");
+      const detail =
+        typeof payload?.detail === "string" && payload.detail.trim()
+          ? payload.detail
+          : Array.isArray(payload?.detail) && payload.detail.length
+            ? payload.detail.map((item) => item?.msg || JSON.stringify(item)).join(", ")
+            : "로그인에 실패했습니다.";
+      throw new Error(detail);
     }
     window.location.assign(payload.user.role === "ADMIN" ? "/admin" : "/student");
   } catch (error) {
