@@ -1243,6 +1243,7 @@ function renderSchedules() {
     const main = document.createElement("div");
     main.className = "track-main";
     main.append(makeText("p", "track-title", schedule.name), volume);
+    if (schedule.is_playing) main.append(makeStatus("지금 재생 중", "is-success"));
     info.append(makeCover(schedule.playlist_name, null, "lg"), main);
 
     const toggleWrap = document.createElement("div");
@@ -1267,6 +1268,10 @@ function renderSchedules() {
     const edit = makeButton("btn btn-ghost icon-btn", "pencil", "", "수정");
     edit.addEventListener("click", () => editForm.classList.toggle("d-none"));
     const remove = makeButton("btn btn-ghost icon-btn", "trash3", "", "삭제");
+    if (schedule.is_playing) {
+      remove.disabled = true;
+      remove.title = "재생 중인 스케줄은 삭제할 수 없어요. 먼저 끄거나 종료된 뒤 삭제해 주세요.";
+    }
     const confirmDelete = makeButton("btn btn-sm btn-danger d-none", "", "정말 삭제");
     const cancelDelete = makeButton("btn btn-sm btn-ghost d-none", "", "취소");
     remove.addEventListener("click", () => {
