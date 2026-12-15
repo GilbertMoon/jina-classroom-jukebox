@@ -23,7 +23,7 @@ class MpdSettings:
     password: str | None
     timeout_seconds: float
     music_root: Path
-    max_volume: int = 70
+    max_volume: int = 100
 
     def __post_init__(self) -> None:
         if not 0 <= self.max_volume <= 100:
@@ -57,7 +57,7 @@ class MpdPlayer:
                 password=os.getenv("MPD_PASSWORD") or None,
                 timeout_seconds=float(os.getenv("MPD_TIMEOUT_SECONDS", "5")),
                 music_root=music_root,
-                max_volume=int(os.getenv("MPD_MAX_VOLUME", "70")),
+                max_volume=int(os.getenv("MPD_MAX_VOLUME", "100")),
             )
         )
 

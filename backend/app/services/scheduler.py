@@ -27,13 +27,49 @@ class ScheduleRunner:
         self.current_event_id: UUID | None = None
         self.current_track_ids: tuple[UUID, ...] = ()
         self.fade_start_volume: int | None = None
+        self.applied_volume: int | None = None
         self.started_playback = False
+
+    def is_current(self, schedule_id: UUID) -> bool:
+        """Return whether the given schedule owns the current time slot."""
+        return self.current_schedule_id == schedule_id
+
+    def _in_fade_window(self, schedule: Schedule, now: datetime) -> bool:
+        local_now = now.astimezone(ZoneInfo(schedule.timezone))
+        end = datetime.combine(local_now.date(), schedule.end_time, local_now.tzinfo)
+        return 0 < (end - local_now).total_seconds() < self.fade_seconds
+
+    def _apply_volume_change(self, schedule: Schedule, now: datetime) -> None:
+        """Apply an edited schedule volume to the slot that is already playing."""
+        if (
+            not self.started_playback
+            or schedule.volume == self.applied_volume
+            or self._in_fade_window(schedule, now)
+        ):
+            return
+        try:
+            # 음소거 중에는 다음 점검으로 미뤄 음소거가 풀리지 않게 합니다.
+            if player.status()["muted"]:
+                return
+            player.set_volume(schedule.volume)
+            self.applied_volume = schedule.volume
+        except PlayerError:
+            return
+
+    def _restore_volume_after_fade(self) -> None:
+        """Undo the end-of-slot fade so later manual playback is audible."""
+        if self.fade_start_volume is None:
+            return
+        try:
+            player.set_volume(self.fade_start_volume)
+        except PlayerError:
+            return
 
     def _fade_if_needed(self, schedule: Schedule, now: datetime) -> None:
         local_now = now.astimezone(ZoneInfo(schedule.timezone))
         end = datetime.combine(local_now.date(), schedule.end_time, local_now.tzinfo)
         remaining = (end - local_now).total_seconds()
-        if not self.started_playback or not 0 < remaining < self.fade_seconds:
+        if not self.started_playback or not self._in_fade_window(schedule, now):
             return
         try:
             state = player.status()
@@ -76,6 +112,7 @@ class ScheduleRunner:
             ordered_items = sorted(active.playlist.items, key=lambda item: item.position)
             track_ids = tuple(item.track_id for item in ordered_items)
             if active.id == self.current_schedule_id and track_ids == self.current_track_ids:
+                self._apply_volume_change(active, now)
                 self._fade_if_needed(active, now)
                 return
             self._complete_current_event(now, db)
@@ -97,6 +134,7 @@ class ScheduleRunner:
                     return
                 player.set_volume(active.volume)
                 player.play()
+                self.applied_volume = active.volume
                 self.started_playback = True
             except PlayerError as exc:
                 failed_event = PlaybackEvent(
@@ -131,6 +169,7 @@ class ScheduleRunner:
                 self._complete_current_event(
                     now, db, result="FAILED", error_code=type(exc).__name__
                 )
+            self._restore_volume_after_fade()
             self.reset()
 
     def _complete_current_event(

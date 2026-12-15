@@ -200,7 +200,7 @@ def test_student_request_through_scheduled_playback(monkeypatch) -> None:
     for tick, expected_state, expected_volume in [
         (started, "playing", 25),
         (started.replace(minute=59, second=58), "playing", 10),
-        (started.replace(hour=9), "stopped", 10),
+        (started.replace(hour=9), "stopped", 25),
     ]:
         with app.state.testing_session() as session:
             schedule_runner.evaluate(tick, session)
@@ -1539,10 +1539,108 @@ def test_schedule_runner_stops_at_slot_end_or_when_playlist_is_emptied(
             check_time = check_time.replace(hour=9)
         schedule_runner.evaluate(check_time, session)
     assert player.status()["playback_state"] == "stopped"
+    # 페이드아웃으로 낮춘 볼륨은 슬롯 종료 후 원래 값으로 돌아와야 함
+    assert player.status()["volume"] == 25
     with app.state.testing_session() as session:
         completed_event = session.scalar(select(PlaybackEvent))
         assert completed_event.result == "COMPLETED"
         assert completed_event.ended_at is not None
+
+
+def add_monday_morning_schedule(playlist_id: UUID, volume: int = 25) -> UUID:
+    with app.state.testing_session() as session:
+        schedule = Schedule(
+            name="Monday Morning",
+            weekdays=[0],
+            start_time=datetime.strptime("08:00", "%H:%M").time(),
+            end_time=datetime.strptime("09:00", "%H:%M").time(),
+            timezone="Asia/Seoul",
+            playlist_id=playlist_id,
+            volume=volume,
+            is_enabled=True,
+        )
+        session.add(schedule)
+        session.commit()
+        return schedule.id
+
+
+def test_schedule_volume_edit_applies_to_playing_slot_immediately() -> None:
+    schedule_id = add_monday_morning_schedule(add_active_playlist("Live Volume Mix"))
+    seoul = ZoneInfo("Asia/Seoul")
+
+    async def edit_volume(volume: int):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            csrf = await login(admin, "admin@example.com", "admin-password")
+            return await admin.patch(
+                f"/api/schedules/{schedule_id}",
+                headers={"X-CSRF-Token": csrf},
+                json={"volume": volume},
+            )
+
+    with app.state.testing_session() as session:
+        schedule_runner.evaluate(datetime(2026, 10, 26, 8, 30, tzinfo=seoul), session)
+    assert player.status()["volume"] == 25
+
+    assert run(edit_volume(60)).status_code == 200
+    with app.state.testing_session() as session:
+        schedule_runner.evaluate(datetime(2026, 10, 26, 8, 30, 1, tzinfo=seoul), session)
+    state = player.status()
+    assert state["playback_state"] == "playing"
+    assert state["volume"] == 60
+
+    # 수동으로 바꾼 볼륨은 스케줄 볼륨이 다시 바뀌기 전까지 덮어쓰지 않음
+    player.set_volume(45)
+    with app.state.testing_session() as session:
+        schedule_runner.evaluate(datetime(2026, 10, 26, 8, 30, 2, tzinfo=seoul), session)
+    assert player.status()["volume"] == 45
+
+    # 음소거 중에는 적용을 미뤄 음소거가 풀리지 않게 함
+    player.set_muted(True)
+    assert run(edit_volume(70)).status_code == 200
+    with app.state.testing_session() as session:
+        schedule_runner.evaluate(datetime(2026, 10, 26, 8, 30, 3, tzinfo=seoul), session)
+    assert player.status()["muted"] is True
+    player.set_muted(False)
+    with app.state.testing_session() as session:
+        schedule_runner.evaluate(datetime(2026, 10, 26, 8, 30, 4, tzinfo=seoul), session)
+    assert player.status()["volume"] == 70
+
+
+def test_playing_schedule_cannot_be_deleted_but_played_schedule_can() -> None:
+    schedule_id = add_monday_morning_schedule(add_active_playlist("Delete Rule Mix"))
+    seoul = ZoneInfo("Asia/Seoul")
+    with app.state.testing_session() as session:
+        schedule_runner.evaluate(datetime(2026, 10, 26, 8, 30, tzinfo=seoul), session)
+
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            csrf = await login(admin, "admin@example.com", "admin-password")
+            listed = await admin.get("/api/schedules")
+            blocked = await admin.delete(
+                f"/api/schedules/{schedule_id}", headers={"X-CSRF-Token": csrf}
+            )
+            with app.state.testing_session() as session:
+                schedule_runner.evaluate(datetime(2026, 10, 26, 9, 0, tzinfo=seoul), session)
+            listed_after = await admin.get("/api/schedules")
+            deleted = await admin.delete(
+                f"/api/schedules/{schedule_id}", headers={"X-CSRF-Token": csrf}
+            )
+            return listed, blocked, listed_after, deleted
+
+    listed, blocked, listed_after, deleted = run(scenario())
+    assert listed.json()[0]["is_playing"] is True
+    assert blocked.status_code == 409
+    assert "재생 중인 스케줄" in blocked.json()["detail"]
+    assert listed_after.json()[0]["is_playing"] is False
+    assert deleted.status_code == 204
+    with app.state.testing_session() as session:
+        assert session.get(Schedule, schedule_id) is None
+        history = session.scalars(select(PlaybackEvent)).all()
+        assert len(history) == 1
+        assert history[0].schedule_id is None
+        assert history[0].result == "COMPLETED"
 
 
 def test_schedule_writes_require_admin_and_csrf() -> None:
@@ -1685,6 +1783,16 @@ def test_mpd_player_loads_local_files_and_translates_status(tmp_path) -> None:
     assert paused["playback_state"] == "paused"
     assert paused["current_track"]["title"] == "second"
     assert paused["backend"] == "mpd"
+
+
+def test_mpd_volume_is_not_capped_by_default(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("MPD_MAX_VOLUME", raising=False)
+    state = {"volume": 30}
+    mpd_player = MpdPlayer(
+        MpdSettings("127.0.0.1", 6600, None, 1, tmp_path),
+        client_factory=lambda: FakeMpdClient(state),
+    )
+    assert mpd_player.set_volume(100)["volume"] == 100
 
 
 def test_mpd_volume_limit_applies_to_play_set_and_unmute(tmp_path) -> None:

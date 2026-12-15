@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import selectinload
 
 from backend.app.auth_dependencies import (
@@ -20,6 +20,8 @@ from backend.app.models import (
     PlaylistItem,
     Schedule,
 )
+from backend.app.services.emergency import playback_lock
+from backend.app.services.scheduler import schedule_runner
 
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
@@ -104,6 +106,7 @@ class ScheduleResponse(BaseModel):
     playlist_name: str
     volume: int
     is_enabled: bool
+    is_playing: bool = False
 
 
 def response_from_schedule(schedule: Schedule) -> ScheduleResponse:
@@ -118,6 +121,7 @@ def response_from_schedule(schedule: Schedule) -> ScheduleResponse:
         playlist_name=schedule.playlist.name,
         volume=schedule.volume,
         is_enabled=schedule.is_enabled,
+        is_playing=schedule_runner.is_current(schedule.id),
     )
 
 
@@ -293,24 +297,29 @@ async def delete_schedule(
     user: AdminUserWithCsrf,
     db: DatabaseSession,
 ) -> Response:
-    schedule = db.get(Schedule, schedule_id)
-    if schedule is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="스케줄을 찾을 수 없습니다.")
-    has_history = db.scalar(
-        select(PlaybackEvent.id).where(PlaybackEvent.schedule_id == schedule.id)
-    )
-    if has_history is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="재생 기록이 있는 스케줄은 삭제하지 말고 비활성화해 주세요.",
+    # 스케줄러가 같은 순간에 이 스케줄을 시작하지 못하도록 재생 잠금 안에서 확인·삭제합니다.
+    with schedule_write_lock, playback_lock:
+        schedule = db.get(Schedule, schedule_id)
+        if schedule is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="스케줄을 찾을 수 없습니다.")
+        if schedule_runner.is_current(schedule.id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="지금 재생 중인 스케줄은 삭제할 수 없습니다. 먼저 스케줄을 끄거나 종료된 뒤 삭제해 주세요.",
+            )
+        # 재생 이력은 보존하고 삭제되는 스케줄과의 연결만 끊습니다.
+        db.execute(
+            update(PlaybackEvent)
+            .where(PlaybackEvent.schedule_id == schedule.id)
+            .values(schedule_id=None)
         )
-    db.add(
-        ControlAuditLog(
-            admin_id=user.id,
-            action="schedule.delete",
-            payload={"schedule_id": str(schedule.id), "name": schedule.name},
+        db.add(
+            ControlAuditLog(
+                admin_id=user.id,
+                action="schedule.delete",
+                payload={"schedule_id": str(schedule.id), "name": schedule.name},
+            )
         )
-    )
-    db.delete(schedule)
-    db.commit()
+        db.delete(schedule)
+        db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
