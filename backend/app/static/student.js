@@ -1,3 +1,5 @@
+/* 학생 화면 (ui.js 의 makeText · makeCover · makeButton 등을 씀) */
+
 const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
 const form = document.querySelector("#song-request-form");
 const list = document.querySelector("#request-list");
@@ -10,6 +12,9 @@ const youtubeUrlInput = document.querySelector("#youtube-url");
 const titleInput = document.querySelector("#title");
 const artistInput = document.querySelector("#artist");
 const commentInput = document.querySelector("#comment");
+const previewCover = document.querySelector("#preview-cover");
+const previewCaption = document.querySelector("#preview-caption");
+const miniPlayer = document.querySelector("#mini-player");
 
 const statusLabels = {
   PENDING: "승인 대기",
@@ -17,9 +22,48 @@ const statusLabels = {
   REJECTED: "반려",
 };
 
+/* ---------- 공용 ---------- */
+
+function makeYoutubeLink(href) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.className = "item-link";
+  link.append(makeIcon("youtube"), makeText("span", "", "YouTube에서 보기"));
+  return link;
+}
+
+function makeNote(icon, text, tone = "") {
+  const note = makeText("p", `item-note${tone ? ` is-${tone}` : ""}`, "");
+  note.append(makeIcon(icon), text);
+  return note;
+}
+
+function makeTrackMain(title, sub, extra = null) {
+  const main = document.createElement("div");
+  main.className = "track-main";
+  main.append(makeText("p", "track-title", title), makeText("p", "track-sub", sub));
+  if (extra) main.append(extra);
+  return main;
+}
+
+function updateCount(name, count) {
+  document.querySelectorAll(`[data-count="${name}"]`).forEach((chip) => {
+    chip.textContent = String(count);
+    chip.classList.toggle("d-none", count <= 0);
+  });
+}
+
+let messageTimer = null;
+
 function showMessage(message, type = "danger") {
+  window.clearTimeout(messageTimer);
   alertBox.textContent = message;
   alertBox.className = `alert alert-${type}`;
+  if (type === "success") {
+    messageTimer = window.setTimeout(() => alertBox.classList.add("d-none"), 4500);
+  }
 }
 
 function extractErrorMessage(payload, statusCode) {
@@ -45,64 +89,96 @@ async function apiRequest(url, options = {}) {
   return payload;
 }
 
+/* ---------- 탭 (인기 신청곡 · 내 신청 · Wish List) ---------- */
+
+const tabButtons = [...document.querySelectorAll("[data-student-tab]")];
+const tabPanels = [...document.querySelectorAll("[data-student-panel]")];
+
+function showTab(name) {
+  tabButtons.forEach((button) => {
+    const active = button.dataset.studentTab === name;
+    button.classList.toggle("is-active", active);
+    if (button.getAttribute("role") === "tab") button.setAttribute("aria-selected", String(active));
+    else button.setAttribute("aria-current", active ? "page" : "false");
+  });
+  tabPanels.forEach((panel) => {
+    panel.hidden = panel.dataset.studentPanel !== name;
+  });
+}
+
+tabButtons.forEach((button) => {
+  button.addEventListener("click", () => {
+    showTab(button.dataset.studentTab);
+    // 휴대폰 아래 탭은 목록이 화면 밖에 있을 수 있어 목록 위치로 옮겨 줌
+    if (button.closest(".bottom-tabbar")) {
+      document.querySelector(`[data-student-panel="${button.dataset.studentTab}"]`)
+        .scrollIntoView({ block: "start" });
+    }
+  });
+});
+
+/* ---------- 신청 칸 미리보기 ---------- */
+
+let previewVideoId = null;
+
+function updatePreview() {
+  const videoId = youtubeIdFromUrl(youtubeUrlInput.value);
+  const title = titleInput.value.trim();
+  if (videoId !== previewVideoId) {
+    previewVideoId = videoId;
+    paintCover(previewCover, title || "♪", videoId);
+  } else {
+    setCoverColors(previewCover, title || "♪");
+    previewCover.dataset.initial = (title || "♪").charAt(0).toUpperCase();
+  }
+  if (videoId) {
+    previewCaption.textContent = title ? `${title}${artistInput.value.trim() ? ` · ${artistInput.value.trim()}` : ""}` : "곡 제목도 적어 주세요";
+  } else {
+    previewCaption.textContent = youtubeUrlInput.value.trim()
+      ? "YouTube 주소가 맞는지 확인해 주세요"
+      : "YouTube 주소를 넣으면 앨범 그림이 보여요";
+  }
+}
+
+[youtubeUrlInput, titleInput, artistInput].forEach((input) => input.addEventListener("input", updatePreview));
+
+/* ---------- 내 신청 ---------- */
+
+function requestStatus(item) {
+  if (item.status === "APPROVED" && item.media_status === "READY") return makeStatus("재생 준비 완료", "is-success");
+  if (item.status === "APPROVED") return makeStatus("승인 · 음원 준비 중", "is-info");
+  return makeText("span", `request-status-${item.status.toLowerCase()}`, statusLabels[item.status] || item.status);
+}
+
 function renderRequests(items) {
+  updateCount("mine", items.length);
   if (!items.length) {
-    list.innerHTML = '<p class="text-secondary mb-0">아직 신청한 노래가 없습니다.</p>';
+    list.replaceChildren(makeEmpty("music-note-beamed", "아직 신청한 노래가 없어요. 위에서 첫 곡을 신청해 보세요!"));
     return;
   }
   list.replaceChildren(...items.map((item) => {
-    const article = document.createElement("article");
-    article.className = "request-item border rounded-3 p-3";
+    const card = document.createElement("article");
+    card.className = "track-card";
 
-    const heading = document.createElement("h3");
-    heading.className = "h6 fw-bold mb-1";
-    heading.textContent = item.title;
+    const linkLine = document.createElement("div");
+    linkLine.className = "mt-1";
+    linkLine.append(makeYoutubeLink(item.youtube_url));
 
-    const details = document.createElement("p");
-    details.className = "small text-secondary mb-2";
-    details.textContent = item.artist_or_channel || "가수·채널 미입력";
+    const row = document.createElement("div");
+    row.className = "track-row";
+    row.append(
+      makeCover(item.title, item.youtube_video_id, "lg"),
+      makeTrackMain(item.title, item.artist_or_channel || "가수·채널 미입력", linkLine),
+      requestStatus(item),
+    );
+    card.append(row);
 
-    const link = document.createElement("a");
-    link.href = item.youtube_url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.className = "small";
-    link.textContent = "YouTube에서 확인";
-
-    const badge = document.createElement("span");
-    badge.className = `badge flex-shrink-0 align-self-start request-status request-status-${item.status.toLowerCase()}`;
-    if (item.status === "APPROVED" && item.media_status === "READY") {
-      badge.textContent = "승인 · 재생 준비 완료";
-    } else if (item.status === "APPROVED") {
-      badge.textContent = "승인 · 음원 준비 중";
-    } else {
-      badge.textContent = statusLabels[item.status] || item.status;
-    }
-
-    const top = document.createElement("div");
-    top.className = "d-flex justify-content-between gap-3";
-    const text = document.createElement("div");
-    text.append(heading, details, link);
-    top.append(text, badge);
-    article.append(top);
-
-    if (item.comment) {
-      const comment = document.createElement("p");
-      comment.className = "small mt-3 mb-0";
-      comment.textContent = `메모: ${item.comment}`;
-      article.append(comment);
-    }
-    if (item.reject_reason) {
-      const reason = document.createElement("p");
-      reason.className = "small text-danger mt-2 mb-0";
-      reason.textContent = `반려 사유: ${item.reject_reason}`;
-      article.append(reason);
-    }
+    const body = document.createElement("div");
+    body.className = "track-card-body";
+    if (item.comment) body.append(makeNote("chat-quote-fill", `내 메모 · ${item.comment}`));
+    if (item.reject_reason) body.append(makeNote("x-octagon-fill", `반려 사유 · ${item.reject_reason}`, "danger"));
     if (item.status === "PENDING") {
-      const cancel = document.createElement("button");
-      cancel.type = "button";
-      cancel.className = "btn btn-sm btn-outline-danger mt-3";
-      cancel.textContent = "신청 취소";
+      const cancel = makeButton("btn btn-sm btn-outline-danger mt-2 d-flex", "x-lg", "신청 취소");
       cancel.addEventListener("click", async () => {
         if (!window.confirm(`'${item.title}' 신청을 취소할까요?`)) return;
         try {
@@ -113,88 +189,97 @@ function renderRequests(items) {
           showMessage(error.message);
         }
       });
-      article.append(cancel);
+      body.append(cancel);
     }
-    return article;
+    if (body.childElementCount) card.append(body);
+    return card;
   }));
 }
 
+/* ---------- Wish List ---------- */
+
 function renderWishList(items) {
+  updateCount("wish", items.length);
   if (!items.length) {
-    wishList.innerHTML = '<p class="text-secondary mb-0">Wish List가 비어 있습니다.</p>';
+    wishList.replaceChildren(makeEmpty("bookmark-heart", "Wish List가 비어 있어요. 나중에 신청할 곡을 담아 두세요."));
     return;
   }
   wishList.replaceChildren(...items.map((item) => {
-    const article = document.createElement("article");
-    article.className = "request-item border rounded-3 p-3";
-    const heading = document.createElement("h3");
-    heading.className = "h6 fw-bold mb-1";
-    heading.textContent = item.title;
-    const details = document.createElement("p");
-    details.className = "small text-secondary mb-2";
-    details.textContent = item.artist_or_channel || "가수·채널 미입력";
-    const link = document.createElement("a");
-    link.href = item.youtube_url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.className = "small";
-    link.textContent = "YouTube에서 확인";
-    const controls = document.createElement("div");
-    controls.className = "d-flex flex-wrap gap-2 mt-3";
-    const requestButton = document.createElement("button");
-    requestButton.type = "button";
-    requestButton.className = "btn btn-sm btn-primary";
-    requestButton.textContent = "신청으로 전환";
+    const row = document.createElement("div");
+    row.className = "track-row";
+    const linkLine = document.createElement("div");
+    linkLine.append(makeYoutubeLink(item.youtube_url));
+    const requestButton = makeButton("btn btn-sm btn-primary", "send-fill", "신청하기");
     requestButton.addEventListener("click", () => convertWish(item));
-    const deleteButton = document.createElement("button");
-    deleteButton.type = "button";
-    deleteButton.className = "btn btn-sm btn-outline-danger";
-    deleteButton.textContent = "삭제";
+    const deleteButton = makeButton("btn btn-ghost icon-btn btn-sm", "trash3", "", "Wish List에서 삭제");
     deleteButton.addEventListener("click", () => deleteWish(item));
-    controls.append(requestButton, deleteButton);
-    article.append(heading, details, link, controls);
-    return article;
+    const actions = document.createElement("div");
+    actions.className = "track-actions";
+    actions.append(requestButton, deleteButton);
+    row.append(
+      makeCover(item.title, item.youtube_video_id),
+      makeTrackMain(item.title, item.artist_or_channel || "가수·채널 미입력", linkLine),
+      actions,
+    );
+    return row;
   }));
 }
 
+/* ---------- 인기 신청곡 (차트) ---------- */
+
 function renderCommunityList(items) {
   if (!items.length) {
-    communityList.innerHTML = '<p class="text-secondary mb-0">현재 공개할 신청곡이 없습니다.</p>';
+    communityList.replaceChildren(makeEmpty("fire", "아직 신청곡이 없어요. 첫 번째로 신청해 보세요!"));
     return;
   }
-  communityList.replaceChildren(...items.map((item) => {
-    const article = document.createElement("article");
-    article.className = "request-item border rounded-3 p-3 d-flex flex-wrap justify-content-between align-items-center gap-3";
-    const details = document.createElement("div");
-    const heading = document.createElement("h3");
-    heading.className = "h6 fw-bold mb-1";
-    heading.textContent = item.title;
-    const summary = document.createElement("p");
-    summary.className = "small text-secondary mb-0";
-    summary.textContent = `${item.artist_or_channel || "가수·채널 미입력"} · ${statusLabels[item.status]} · ${item.request_count}명 신청`;
-    details.append(heading, summary);
-    const join = document.createElement("button");
-    join.type = "button";
-    join.className = "btn btn-sm btn-outline-info";
-    join.disabled = item.requested_by_me || item.status !== "PENDING";
-    join.textContent = item.requested_by_me
-      ? "신청 참여 중"
-      : item.status === "PENDING" ? "나도 듣고 싶어요" : "승인 완료";
-    join.addEventListener("click", async () => {
-      join.disabled = true;
+  const ranked = items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => b.item.request_count - a.item.request_count || a.index - b.index)
+    .map(({ item }) => item);
+
+  communityList.replaceChildren(...ranked.map((item, index) => {
+    const row = document.createElement("div");
+    row.className = "track-row";
+
+    const rank = makeText("span", `track-rank${index < 3 ? " is-top" : ""}${index === 0 ? " is-top-1" : ""}`, String(index + 1));
+    const statusLine = document.createElement("div");
+    statusLine.className = "mt-1";
+    statusLine.append(makeText("span", `request-status-${item.status.toLowerCase()}`, statusLabels[item.status] || item.status));
+
+    const canJoin = !item.requested_by_me && item.status === "PENDING";
+    const heart = makeButton(
+      `btn btn-sm heart-btn${canJoin || item.requested_by_me ? "" : " is-closed"}`,
+      item.requested_by_me ? "heart-fill" : "heart",
+      `${item.request_count}`,
+      item.requested_by_me
+        ? "이미 함께 신청했어요"
+        : canJoin ? "나도 듣고 싶어요 (함께 신청)" : "승인이 끝난 곡이에요",
+    );
+    heart.setAttribute("aria-label", `${heart.title} · ${item.request_count}명 신청`);
+    heart.disabled = !canJoin;
+    heart.addEventListener("click", async () => {
+      heart.disabled = true;
       try {
         await apiRequest(`/api/requests/tracks/${item.track_id}/join`, { method: "POST" });
         showMessage("기존 신청곡에 함께 신청했습니다.", "success");
         await Promise.all([loadCommunityRequests(), loadRequests()]);
       } catch (error) {
         showMessage(error.message);
-        join.disabled = false;
+        heart.disabled = false;
       }
     });
-    article.append(details, join);
-    return article;
+
+    row.append(
+      rank,
+      makeCover(item.title, youtubeIdFromUrl(item.youtube_url)),
+      makeTrackMain(item.title, item.artist_or_channel || "가수·채널 미입력", statusLine),
+      heart,
+    );
+    return row;
   }));
 }
+
+/* ---------- 불러오기 ---------- */
 
 async function loadRequests() {
   try {
@@ -220,6 +305,38 @@ async function loadCommunityRequests() {
   }
 }
 
+/* 지금 교실에서 나오는 곡: 보기만 하고, 못 읽으면 숨김 */
+const playStateLabels = { playing: "지금 교실에서 재생 중", paused: "잠깐 멈춤" };
+
+async function loadNowPlaying() {
+  try {
+    const state = await apiRequest("/api/player/status");
+    const track = state.current_track;
+    const active = (state.playback_state === "playing" || state.playback_state === "paused") && track?.title;
+    miniPlayer.classList.toggle("d-none", !active);
+    document.body.classList.toggle("has-mini-player", Boolean(active));
+    document.body.classList.toggle("is-playing", state.playback_state === "playing");
+    if (!active) return;
+    miniPlayer.querySelector('[data-bind="state"]').textContent = playStateLabels[state.playback_state];
+    miniPlayer.querySelector('[data-bind="track-title"]').textContent = track.title;
+    miniPlayer.querySelector('[data-bind="track-artist"]').textContent = track.artist || "";
+    const cover = miniPlayer.querySelector('[data-cover="current"]');
+    if (cover.dataset.title !== track.title) {
+      cover.dataset.title = track.title;
+      paintCover(cover, track.title);
+    }
+    const progress = track.duration_seconds
+      ? Math.min(100, (state.progress_seconds / track.duration_seconds) * 100)
+      : 0;
+    miniPlayer.querySelector('[data-bind="progress"]').style.width = `${progress}%`;
+  } catch {
+    miniPlayer.classList.add("d-none");
+    document.body.classList.remove("has-mini-player");
+  }
+}
+
+/* ---------- 신청 · 담기 ---------- */
+
 function formPayload() {
   return {
     youtube_url: youtubeUrlInput.value,
@@ -228,8 +345,14 @@ function formPayload() {
   };
 }
 
+function resetForm() {
+  form.reset();
+  updatePreview();
+}
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!form.reportValidity()) return;
   alertBox.classList.add("d-none");
   submitButton.disabled = true;
   try {
@@ -241,10 +364,10 @@ form.addEventListener("submit", async (event) => {
         comment: commentInput.value || null,
       }),
     });
-    form.reset();
+    resetForm();
     showMessage("신청곡이 승인 대기 상태로 등록되었습니다.", "success");
-    await loadRequests();
-    await loadCommunityRequests();
+    await Promise.all([loadRequests(), loadCommunityRequests()]);
+    showTab("mine");
   } catch (error) {
     showMessage(error.message);
   } finally {
@@ -262,9 +385,10 @@ wishButton.addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(formPayload()),
     });
-    form.reset();
+    resetForm();
     showMessage("Wish List에 담았습니다.", "success");
     await loadWishList();
+    showTab("wish");
   } catch (error) {
     showMessage(error.message);
   } finally {
@@ -305,6 +429,9 @@ document.querySelector("#logout-button").addEventListener("click", async () => {
   }
 });
 
+updatePreview();
 loadRequests();
 loadWishList();
 loadCommunityRequests();
+loadNowPlaying();
+window.setInterval(loadNowPlaying, 10000);

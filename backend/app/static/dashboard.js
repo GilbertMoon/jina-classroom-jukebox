@@ -1,22 +1,20 @@
+/* 관리자 화면 (ui.js 의 makeText · makeCover · formatTime 등을 씀) */
+
 const stateLabels = {
-  stopped: ["정지", "text-bg-secondary"],
-  playing: ["재생 중", "text-bg-success"],
-  paused: ["일시정지", "text-bg-warning"],
+  stopped: ["정지", "is-muted"],
+  playing: ["재생 중", "is-success"],
+  paused: ["일시정지", "is-warning"],
 };
 
 const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
 
 const elements = {
   alert: document.querySelector("#alert"),
+  appMain: document.querySelector(".app-main"),
+  nowHero: document.querySelector("#now-hero"),
   connectionBadge: document.querySelector("#connection-badge"),
   connectionTitle: document.querySelector("#connection-title"),
   connectionDescription: document.querySelector("#connection-description"),
-  stateBadge: document.querySelector("#state-badge"),
-  trackTitle: document.querySelector("#track-title"),
-  trackArtist: document.querySelector("#track-artist"),
-  trackProgress: document.querySelector("#track-progress"),
-  elapsedTime: document.querySelector("#elapsed-time"),
-  durationTime: document.querySelector("#duration-time"),
   nextTitle: document.querySelector("#next-title"),
   nextArtist: document.querySelector("#next-artist"),
   volume: document.querySelector("#volume"),
@@ -43,13 +41,16 @@ const elements = {
   directYtDlpArtist: document.querySelector("#direct-ytdlp-artist"),
   directYtDlpApplyLoudnorm: document.querySelector("#direct-ytdlp-apply-loudnorm"),
   directYtDlpSubmit: document.querySelector("#direct-ytdlp-submit"),
+  playlistCards: document.querySelector("#playlist-cards"),
   playlistCreateForm: document.querySelector("#playlist-create-form"),
+  playlistCreateCancel: document.querySelector("#playlist-create-cancel"),
   playlistName: document.querySelector("#playlist-name"),
   playlistDescription: document.querySelector("#playlist-description"),
-  playlistSelect: document.querySelector("#playlist-select"),
-  readyTrackSelect: document.querySelector("#ready-track-select"),
+  playlistHeroCover: document.querySelector("#playlist-hero-cover"),
+  playlistHeroTitle: document.querySelector("#playlist-hero-title"),
+  playlistHeroDesc: document.querySelector("#playlist-hero-desc"),
+  playlistActiveBadge: document.querySelector("#playlist-active-badge"),
   playlistQueue: document.querySelector("#playlist-queue"),
-  playlistAddTrack: document.querySelector("#playlist-add-track"),
   playlistSaveButton: document.querySelector("#playlist-save-button"),
   playlistActivateButton: document.querySelector("#playlist-activate-button"),
   playlistPlayButton: document.querySelector("#playlist-play-button"),
@@ -58,6 +59,9 @@ const elements = {
   playlistEditButton: document.querySelector("#playlist-edit-button"),
   playlistDeleteButton: document.querySelector("#playlist-delete-button"),
   playlistRefreshButton: document.querySelector("#playlist-refresh-button"),
+  readyTrackList: document.querySelector("#ready-track-list"),
+  readyTrackSearch: document.querySelector("#ready-track-search"),
+  readyTrackCount: document.querySelector("#ready-track-count"),
   scheduleCreateForm: document.querySelector("#schedule-create-form"),
   scheduleName: document.querySelector("#schedule-name"),
   schedulePlaylist: document.querySelector("#schedule-playlist"),
@@ -73,46 +77,79 @@ let reviewItems = [];
 let activeReviewFilter = "all";
 let readyTracks = [];
 let playlists = [];
+let selectedPlaylistId = null;
 let editingTrackIds = [];
 let schedules = [];
+let mediaItems = null;
 let lastPlayerState = null;
+let highlightTrackId = null;
 
-function formatTime(seconds) {
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+/* 신청곡에서 알게 된 곡별 YouTube 영상 번호 → 라이브러리 · 플레이리스트에서도 썸네일로 씀 */
+const thumbByTrack = new Map();
+
+/* ---------- 재생 상태 ---------- */
+
+function bindText(name, value) {
+  document.querySelectorAll(`[data-bind="${name}"]`).forEach((element) => {
+    element.textContent = value;
+  });
 }
 
 function renderConnection(backend, connected) {
+  const badge = elements.connectionBadge;
   if (backend === "mpd" && connected) {
-    elements.connectionBadge.className = "badge text-bg-success";
-    elements.connectionBadge.textContent = "MPD Online";
+    badge.className = "status-pill is-success";
+    badge.textContent = "MPD Online";
     elements.connectionTitle.textContent = "MPD 오디오 서버 연결됨";
     elements.connectionDescription.textContent =
       "실제 MPD 오디오 장치와 연결되어 있습니다. 재생·볼륨 명령이 즉시 출력됩니다.";
     return;
   }
   if (!connected) {
-    elements.connectionBadge.className = "badge text-bg-danger";
-    elements.connectionBadge.textContent = backend === "mpd" ? "MPD Offline" : "연결 끊김";
+    badge.className = "status-pill is-danger";
+    badge.textContent = backend === "mpd" ? "MPD Offline" : "연결 끊김";
     elements.connectionTitle.textContent = "오디오 재생 서버 오프라인";
     elements.connectionDescription.textContent =
       "MPD 서버에 연결할 수 없습니다. MPD 실행 상태와 포트(6600)를 확인해 주세요.";
     return;
   }
-  elements.connectionBadge.className = "badge text-bg-info";
-  elements.connectionBadge.textContent = "모의 재생기";
+  badge.className = "status-pill is-info";
+  badge.textContent = "모의 재생기";
   elements.connectionTitle.textContent = "개발용 모의 플레이어 모드";
   elements.connectionDescription.textContent =
     "현재 메모리 모의 재생기로 동작 중입니다. 실제 소리를 내려면 PLAYER_BACKEND=mpd로 전환하세요.";
 }
 
 function renderProgress(elapsedSeconds, durationSeconds) {
-  elements.elapsedTime.textContent = formatTime(elapsedSeconds);
-  elements.durationTime.textContent = formatTime(durationSeconds);
+  bindText("elapsed", formatTime(elapsedSeconds));
+  bindText("duration", formatTime(durationSeconds));
   const progress = durationSeconds
     ? Math.min(100, (elapsedSeconds / durationSeconds) * 100)
     : 0;
-  elements.trackProgress.style.width = `${progress}%`;
+  document.querySelectorAll('[data-bind="progress"]').forEach((bar) => {
+    bar.style.width = `${progress}%`;
+  });
+}
+
+/* 재생기 곡 정보 → 곡 번호 (MPD 는 파일 이름이 곡 번호) */
+function playerTrackId(track) {
+  if (track?.id) return String(track.id);
+  const path = String(track?.media_path || "");
+  return path.split(/[\\/]/).pop().replace(/\.[^.]+$/, "") || null;
+}
+
+/* 5초마다 상태를 다시 받아도 곡이 바뀔 때만 그림을 다시 그림 */
+function paintCoverOnce(element, track) {
+  const videoId = thumbByTrack.get(playerTrackId(track)) || null;
+  const key = `${track?.title || ""}|${videoId || ""}`;
+  if (element.dataset.key === key) return;
+  element.dataset.key = key;
+  paintCover(element, track?.title, videoId);
+}
+
+function renderVolumeFill() {
+  elements.volumeValue.textContent = `${elements.volume.value}%`;
+  elements.volume.style.setProperty("--fill", `${elements.volume.value}%`);
 }
 
 function render(state) {
@@ -121,22 +158,44 @@ function render(state) {
     current_track: { ...state.current_track },
   };
   renderConnection(state.backend || state.connection || "fake", state.connected !== false);
-  const [label, badgeClass] = stateLabels[state.playback_state] || stateLabels.stopped;
-  elements.stateBadge.className = `badge ${badgeClass}`;
-  elements.stateBadge.textContent = label;
-  elements.trackTitle.textContent = state.current_track.title;
-  elements.trackArtist.textContent = state.current_track.artist;
+
+  const playing = state.playback_state === "playing";
+  const [label, tone] = stateLabels[state.playback_state] || stateLabels.stopped;
+  document.querySelectorAll('[data-bind="state"]').forEach((pill) => {
+    pill.classList.remove("is-muted", "is-success", "is-warning");
+    pill.classList.add(tone);
+    pill.textContent = label;
+  });
+  document.body.classList.toggle("is-playing", playing);
+  document.querySelectorAll('[data-role="play-toggle"]').forEach((button) => {
+    button.dataset.action = playing ? "pause" : "play";
+    button.setAttribute("aria-label", playing ? "일시정지" : "재생");
+    button.title = playing ? "일시정지" : "재생";
+    button.querySelector(".bi").className = `bi ${playing ? "bi-pause-fill" : "bi-play-fill"}`;
+  });
+
+  const current = state.current_track;
+  bindText("track-title", current.title);
+  bindText("track-artist", current.artist);
+  document.querySelectorAll('[data-cover="current"]').forEach((cover) => paintCoverOnce(cover, current));
+  setCoverColors(elements.nowHero, current.title);
   elements.nextTitle.textContent = state.next_track.title;
   elements.nextArtist.textContent = state.next_track.artist;
-  renderProgress(state.progress_seconds, state.current_track.duration_seconds);
+  document.querySelectorAll('[data-cover="next"]').forEach((cover) => paintCoverOnce(cover, state.next_track));
+  renderProgress(state.progress_seconds, current.duration_seconds);
 
   elements.volume.value = state.volume;
-  elements.volumeValue.textContent = `${state.volume}%`;
-  elements.muteButton.textContent = state.muted ? "음소거 해제" : "음소거";
+  renderVolumeFill();
+  const muteLabel = state.muted ? "음소거 해제" : "음소거";
   elements.muteButton.setAttribute("aria-pressed", String(state.muted));
-  elements.muteButton.classList.toggle("btn-info", state.muted);
-  elements.muteButton.classList.toggle("btn-outline-info", !state.muted);
+  elements.muteButton.setAttribute("aria-label", muteLabel);
+  elements.muteButton.title = muteLabel;
+  elements.muteButton.querySelector(".bi").className = `bi ${
+    state.muted ? "bi-volume-mute-fill text-danger" : state.volume === 0 ? "bi-volume-off-fill" : "bi-volume-up-fill"
+  }`;
 }
+
+/* ---------- 알림 · 요청 ---------- */
 
 let noticeTimer = null;
 
@@ -198,17 +257,36 @@ async function request(url, options = {}) {
   return response.json();
 }
 
-const reviewStatusLabels = {
-  PENDING: "승인 대기",
-  APPROVED: "승인",
-  REJECTED: "반려",
-};
+/* ---------- 공용 조각 ---------- */
 
-function makeText(tagName, className, text) {
-  const element = document.createElement(tagName);
-  element.className = className;
-  element.textContent = text;
-  return element;
+function makeLink(href, text) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.className = "item-link";
+  link.append(makeIcon("youtube"), makeText("span", "", text));
+  return link;
+}
+
+function makeNote(icon, text, tone = "") {
+  const note = makeText("p", `item-note${tone ? ` is-${tone}` : ""}`, "");
+  note.append(makeIcon(icon), text);
+  return note;
+}
+
+function makeTrackMain(title, sub, extra = null) {
+  const main = document.createElement("div");
+  main.className = "track-main";
+  main.append(makeText("p", "track-title", title), makeText("p", "track-sub", sub));
+  if (extra) main.append(extra);
+  return main;
+}
+
+function makeRow(className = "") {
+  const row = document.createElement("div");
+  row.className = `track-row${className ? ` ${className}` : ""}`;
+  return row;
 }
 
 function updateTabBadge(tabName, count) {
@@ -218,22 +296,19 @@ function updateTabBadge(tabName, count) {
   badge.classList.toggle("d-none", count <= 0);
 }
 
+/* ---------- 가입 승인 ---------- */
+
 function renderPendingUsers(users) {
   updateTabBadge("users", users.length);
   if (!users.length) {
-    elements.pendingUserList.innerHTML = '<p class="text-secondary mb-0">승인 대기 중인 학생이 없습니다.</p>';
+    elements.pendingUserList.replaceChildren(makeEmpty("person-check", "승인 대기 중인 학생이 없어요."));
     return;
   }
   elements.pendingUserList.replaceChildren(...users.map((user) => {
-    const article = document.createElement("article");
-    article.className = "request-item border rounded-3 p-3 d-flex flex-wrap justify-content-between align-items-center gap-3";
-    const details = document.createElement("div");
-    details.append(
-      makeText("h3", "h6 fw-bold mb-1", user.name),
-      makeText("p", "small text-secondary mb-0", user.email),
-    );
-    const approve = makeText("button", "btn btn-sm btn-success", "가입 승인");
-    approve.type = "button";
+    const card = document.createElement("article");
+    card.className = "track-card";
+    const row = makeRow();
+    const approve = makeButton("btn btn-sm btn-success", "check-lg", "가입 승인");
     approve.addEventListener("click", async () => {
       approve.disabled = true;
       try {
@@ -244,8 +319,9 @@ function renderPendingUsers(users) {
         approve.disabled = false;
       }
     });
-    article.append(details, approve);
-    return article;
+    row.append(makeAvatar(user.name), makeTrackMain(user.name, user.email), approve);
+    card.append(row);
+    return card;
   }));
 }
 
@@ -256,6 +332,14 @@ async function loadPendingUsers() {
     showError(error);
   }
 }
+
+/* ---------- 신청곡 승인 ---------- */
+
+const reviewStatusLabels = {
+  PENDING: "승인 대기",
+  APPROVED: "승인",
+  REJECTED: "반려",
+};
 
 function matchesReviewFilter(item, filter) {
   if (filter === "pending") return item.status === "PENDING";
@@ -278,64 +362,73 @@ function updateReviewFilterCounts() {
   elements.reviewFilters.querySelectorAll("[data-review-filter]").forEach((button) => {
     const key = button.dataset.reviewFilter;
     const count = reviewItems.filter((item) => matchesReviewFilter(item, key)).length;
-    button.textContent = `${labels[key]} (${count})`;
+    button.textContent = `${labels[key]} ${count}`;
     button.classList.toggle("is-active", key === activeReviewFilter);
   });
 }
 
 function renderReviewList(items = reviewItems) {
   reviewItems = items;
+  let learnedThumb = false;
+  reviewItems.forEach((item) => {
+    if (item.youtube_video_id && thumbByTrack.get(item.track_id) !== item.youtube_video_id) {
+      thumbByTrack.set(item.track_id, item.youtube_video_id);
+      learnedThumb = true;
+    }
+  });
+  if (learnedThumb) {
+    if (lastPlayerState) render(lastPlayerState);
+    if (mediaItems) renderMediaLibrary();
+    renderPlaylistCards();
+    renderPlaylistEditor();
+  }
+
   updateReviewFilterCounts();
   const filtered = reviewItems.filter((item) => matchesReviewFilter(item, activeReviewFilter));
   if (!filtered.length) {
-    const emptyText = reviewItems.length
-      ? "선택한 조건에 해당하는 신청곡이 없습니다."
-      : "접수된 신청곡이 없습니다.";
-    elements.reviewList.innerHTML = `<p class="text-secondary mb-0">${emptyText}</p>`;
+    elements.reviewList.replaceChildren(makeEmpty(
+      "inbox",
+      reviewItems.length ? "선택한 조건에 해당하는 신청곡이 없어요." : "아직 접수된 신청곡이 없어요.",
+    ));
     return;
   }
 
   elements.reviewList.replaceChildren(...filtered.map((item) => {
-    const article = document.createElement("article");
-    article.className = "request-item border rounded-3 p-3";
+    const card = document.createElement("article");
+    card.className = "track-card";
 
-    const header = document.createElement("div");
-    header.className = "d-flex flex-wrap justify-content-between align-items-start gap-3";
-    const details = document.createElement("div");
-    details.append(
-      makeText("h3", "h6 fw-bold mb-1", item.title),
-      makeText("p", "small text-secondary mb-1", item.artist_or_channel || "가수·채널 미입력"),
-      makeText(
-        "p",
-        "small mb-2",
-        item.request_count > 1
-          ? `신청자 ${item.request_count}명: ${item.requesters.map((requester) => requester.name).join(", ")}`
-          : `신청자: ${item.requester_name} (${item.requester_email})`,
-      ),
+    const requesterText = item.request_count > 1
+      ? `${item.request_count}명 신청 · ${item.requesters.map((requester) => requester.name).join(", ")}`
+      : `${item.requester_name} · ${item.requester_email}`;
+    const requesters = makeText("p", "item-meta mb-0 mt-1", "");
+    requesters.append(makeIcon("people-fill", "me-1"), requesterText);
+
+    const row = makeRow();
+    row.append(
+      makeCover(item.title, item.youtube_video_id, "lg"),
+      makeTrackMain(item.title, item.artist_or_channel || "가수·채널 미입력", requesters),
+      makeText("span", `request-status-${item.status.toLowerCase()}`, reviewStatusLabels[item.status] || item.status),
     );
-    const link = document.createElement("a");
-    link.href = item.youtube_url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.className = "small";
-    link.textContent = "YouTube에서 검토";
-    details.append(link);
-    const badge = makeText("span", `badge flex-shrink-0 request-status-${item.status.toLowerCase()}`, reviewStatusLabels[item.status] || item.status);
-    header.append(details, badge);
-    article.append(header);
+    card.append(row);
 
-    if (item.comment) article.append(makeText("p", "small mt-3 mb-0", `학생 메모: ${item.comment}`));
-    if (item.reject_reason) article.append(makeText("p", "small text-danger mt-2 mb-0", `반려 사유: ${item.reject_reason}`));
+    const body = document.createElement("div");
+    body.className = "track-card-body";
+    const linkLine = document.createElement("div");
+    linkLine.className = "mt-2";
+    linkLine.append(makeLink(item.youtube_url, "YouTube에서 검토"));
+    body.append(linkLine);
+
+    if (item.comment) body.append(makeNote("chat-quote-fill", item.comment));
+    if (item.reject_reason) body.append(makeNote("x-octagon-fill", `반려 사유 · ${item.reject_reason}`, "danger"));
 
     if (item.status === "PENDING") {
-      const controls = document.createElement("div");
-      controls.className = "d-flex flex-wrap gap-2 mt-3";
-      const approve = makeText("button", "btn btn-sm btn-success", "승인");
-      approve.type = "button";
+      const approve = makeButton("btn btn-sm btn-success", "check-lg", "승인");
       approve.addEventListener("click", () => reviewRequest(item.id, "APPROVE"));
+      const reject = makeButton("btn btn-sm btn-outline-danger", "x-lg", "반려");
+      row.append(approve, reject);
 
       const rejectForm = document.createElement("form");
-      rejectForm.className = "inline-action-form d-none mt-3";
+      rejectForm.className = "inline-action-form sub-panel d-none";
       const rejectInput = document.createElement("input");
       rejectInput.type = "text";
       rejectInput.className = "form-control form-control-sm";
@@ -344,8 +437,7 @@ function renderReviewList(items = reviewItems) {
       rejectInput.required = true;
       const rejectSubmit = makeText("button", "btn btn-sm btn-danger flex-shrink-0", "반려 확정");
       rejectSubmit.type = "submit";
-      const rejectCancel = makeText("button", "btn btn-sm btn-outline-secondary flex-shrink-0", "취소");
-      rejectCancel.type = "button";
+      const rejectCancel = makeButton("btn btn-sm btn-ghost flex-shrink-0", "", "취소");
       rejectCancel.addEventListener("click", () => {
         rejectForm.classList.add("d-none");
         rejectForm.reset();
@@ -365,60 +457,60 @@ function renderReviewList(items = reviewItems) {
           rejectSubmit.disabled = false;
         }
       });
-
-      const reject = makeText("button", "btn btn-sm btn-outline-danger", "반려");
-      reject.type = "button";
       reject.addEventListener("click", () => {
         rejectForm.classList.toggle("d-none");
         if (!rejectForm.classList.contains("d-none")) {
           rejectInput.focus();
         }
       });
-      controls.append(approve, reject);
-      article.append(controls, rejectForm);
+      body.append(rejectForm);
     }
 
     if (item.status === "APPROVED" && item.media_status === "PROCESSING") {
-      article.append(makeText("p", "small text-info mt-3 mb-0", "⬇ yt-dlp 다운로드 및 Loudness 정규화 처리 중…"));
+      body.append(makeNote("hourglass-split", "yt-dlp 다운로드 및 Loudness 정규화 처리 중…"));
     } else if (item.status === "APPROVED" && item.media_status !== "READY") {
       if (item.youtube_url) {
-        article.append(createYtDlpDownloadForm(item));
+        body.append(createYtDlpDownloadForm(item));
       }
-      article.append(createMediaUploadForm(item));
+      body.append(createMediaUploadForm(item));
     } else if (item.media_status === "READY") {
-      article.append(makeText("p", "small text-success mt-3 mb-0", `재생 준비 완료 · ${item.media_original_filename || "등록된 음원"}`));
+      const ready = makeText("p", "item-meta mt-2 mb-0 d-flex flex-wrap align-items-center gap-2", "");
+      ready.append(makeStatus("재생 준비 완료", "is-success"), item.media_original_filename || "등록된 음원");
+      body.append(ready);
     }
-    return article;
+    card.append(body);
+    return card;
   }));
+}
+
+function makeLoudnormCheck() {
+  const wrapper = document.createElement("label");
+  wrapper.className = "form-check small mb-0";
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.className = "form-check-input";
+  checkbox.checked = true;
+  wrapper.append(checkbox, makeText("span", "form-check-label ms-1", "Loudness 정규화 (-16 LUFS)"));
+  return { wrapper, checkbox };
 }
 
 function createYtDlpDownloadForm(item) {
   const form = document.createElement("form");
-  form.className = "media-upload-form border-top mt-3 pt-3";
+  form.className = "sub-panel";
 
-  const title = makeText("p", "small fw-bold text-info mb-2", "⬇ yt-dlp로 YouTube 음원 자동 다운로드");
+  const title = makeText("p", "small fw-bold mb-2", "");
+  title.append(makeIcon("youtube", "text-danger me-1"), "yt-dlp로 YouTube 음원 자동 다운로드");
   const row = document.createElement("div");
   row.className = "d-flex flex-wrap align-items-center justify-content-between gap-2";
-
-  const loudnormWrapper = document.createElement("label");
-  loudnormWrapper.className = "form-check small mb-0";
-  const loudnorm = document.createElement("input");
-  loudnorm.type = "checkbox";
-  loudnorm.className = "form-check-input";
-  loudnorm.checked = true;
-  const loudnormText = document.createElement("span");
-  loudnormText.className = "form-check-label ms-1";
-  loudnormText.textContent = "Loudness 정규화 (-16 LUFS)";
-  loudnormWrapper.append(loudnorm, loudnormText);
-
-  const submit = makeText("button", "btn btn-sm btn-info", "⬇ yt-dlp로 음원 받기");
+  const { wrapper, checkbox: loudnorm } = makeLoudnormCheck();
+  const submit = makeButton("btn btn-sm btn-info", "download", "yt-dlp로 음원 받기");
   submit.type = "submit";
-  row.append(loudnormWrapper, submit);
+  row.append(wrapper, submit);
   form.append(title, row);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     submit.disabled = true;
-    submit.textContent = "다운로드·정규화 중…";
+    submit.lastChild.textContent = "다운로드·정규화 중…";
     try {
       const result = await request("/api/media/ytdlp", {
         method: "POST",
@@ -430,7 +522,7 @@ function createYtDlpDownloadForm(item) {
       await Promise.all([
         loadReviewList(),
         loadMediaLibrary(),
-        loadPlaylistBuilder(elements.playlistSelect.value),
+        loadPlaylistBuilder(selectedPlaylistId),
       ]);
       const normLabel = result?.loudnorm_applied ? " (Loudness 정규화 완료)" : "";
       showNotice(`'${item.title}' 음원을 yt-dlp로 내려받았습니다${normLabel}.`);
@@ -438,7 +530,7 @@ function createYtDlpDownloadForm(item) {
       showError(error);
     } finally {
       submit.disabled = false;
-      submit.textContent = "⬇ yt-dlp로 음원 받기";
+      submit.lastChild.textContent = "yt-dlp로 음원 받기";
     }
   });
   return form;
@@ -446,37 +538,28 @@ function createYtDlpDownloadForm(item) {
 
 function createMediaUploadForm(item) {
   const form = document.createElement("form");
-  form.className = "media-upload-form border-top mt-3 pt-3";
+  form.className = "sub-panel";
 
-  const title = makeText("p", "small fw-bold mb-2", "로컬 음원 파일 수동 등록");
+  const title = makeText("p", "small fw-bold mb-2", "");
+  title.append(makeIcon("file-earmark-music", "text-info me-1"), "로컬 음원 파일 등록");
   const file = document.createElement("input");
   file.type = "file";
   file.accept = ".mp3,.ogg,.flac,audio/mpeg,audio/ogg,audio/flac";
   file.className = "form-control form-control-sm mb-2";
   file.required = true;
+  file.setAttribute("aria-label", `'${item.title}' 음원 파일`);
 
   const row = document.createElement("div");
   row.className = "d-flex flex-wrap align-items-center justify-content-between gap-2";
-
-  const loudnormWrapper = document.createElement("label");
-  loudnormWrapper.className = "form-check small mb-0";
-  const loudnorm = document.createElement("input");
-  loudnorm.type = "checkbox";
-  loudnorm.className = "form-check-input";
-  loudnorm.checked = true;
-  const loudnormText = document.createElement("span");
-  loudnormText.className = "form-check-label ms-1";
-  loudnormText.textContent = "Loudness 정규화 (-16 LUFS)";
-  loudnormWrapper.append(loudnorm, loudnormText);
-
-  const submit = makeText("button", "btn btn-sm btn-primary", "음원 등록");
+  const { wrapper, checkbox: loudnorm } = makeLoudnormCheck();
+  const submit = makeButton("btn btn-sm btn-primary", "upload", "음원 등록");
   submit.type = "submit";
-  row.append(loudnormWrapper, submit);
+  row.append(wrapper, submit);
   form.append(title, file, row);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     submit.disabled = true;
-    submit.textContent = loudnorm.checked ? "등록·정규화 중…" : "등록 중…";
+    submit.lastChild.textContent = loudnorm.checked ? "등록·정규화 중…" : "등록 중…";
     const body = new FormData();
     body.append("track_id", item.track_id);
     body.append("apply_loudnorm", String(loudnorm.checked));
@@ -486,7 +569,7 @@ function createMediaUploadForm(item) {
       await Promise.all([
         loadReviewList(),
         loadMediaLibrary(),
-        loadPlaylistBuilder(elements.playlistSelect.value),
+        loadPlaylistBuilder(selectedPlaylistId),
       ]);
       const normLabel = result?.loudnorm_applied ? " (Loudness 정규화 완료)" : "";
       showNotice(`'${item.title}' 음원이 등록되었습니다${normLabel}.`);
@@ -494,7 +577,7 @@ function createMediaUploadForm(item) {
       showError(error);
     } finally {
       submit.disabled = false;
-      submit.textContent = "음원 등록";
+      submit.lastChild.textContent = "음원 등록";
     }
   });
   return form;
@@ -503,44 +586,6 @@ function createMediaUploadForm(item) {
 async function loadReviewList() {
   try {
     renderReviewList(await request("/api/requests"));
-  } catch (error) {
-    showError(error);
-  }
-}
-
-function formatBytes(bytes) {
-  if (bytes === null || bytes === undefined) return "파일 미등록";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-async function loadMediaLibrary() {
-  try {
-    const items = await request("/api/media");
-    if (!items.length) {
-      elements.mediaLibraryList.replaceChildren(makeText("p", "text-secondary mb-0", "아직 관리 중인 음원이 없습니다."));
-      return;
-    }
-    elements.mediaLibraryList.replaceChildren(...items.map((item) => {
-      const article = document.createElement("article");
-      article.className = "request-item border rounded-3 p-3";
-      const header = document.createElement("div");
-      header.className = "d-flex flex-wrap justify-content-between align-items-start gap-2";
-      const details = document.createElement("div");
-      details.append(
-        makeText("h3", "h6 fw-bold mb-1", item.title),
-        makeText("p", "small text-secondary mb-1", item.artist_or_channel || "가수·채널 미입력"),
-        makeText("p", "small mb-0", item.original_filename
-          ? `${item.original_filename} · ${formatBytes(item.size_bytes)} · ${formatTime(item.duration_seconds || 0)}`
-          : "승인 완료 · 음원 파일 등록 대기"),
-      );
-      const badge = makeText("span", `badge request-status-${item.status === "READY" ? "approved" : "pending"}`, item.status);
-      header.append(details, badge);
-      article.append(header);
-      if (item.rights_note) article.append(makeText("p", "small text-secondary mt-2 mb-0", `권리 확인: ${item.rights_note}`));
-      return article;
-    }));
   } catch (error) {
     showError(error);
   }
@@ -560,6 +605,74 @@ async function reviewRequest(requestId, decision, rejectReason = null) {
   }
 }
 
+/* ---------- 음원 라이브러리 ---------- */
+
+const mediaStatusLabels = {
+  READY: ["재생 준비 완료", "is-success"],
+  PENDING_ACQUISITION: ["음원 확보 대기", "is-warning"],
+  PROCESSING: ["처리 중", "is-info"],
+  FAILED: ["처리 실패", "is-danger"],
+  BLOCKED: ["차단됨", "is-danger"],
+  NOT_AVAILABLE: ["음원 없음", "is-muted"],
+};
+
+function formatBytes(bytes) {
+  if (bytes === null || bytes === undefined) return "파일 미등록";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderMediaLibrary() {
+  const items = mediaItems || [];
+  if (!items.length) {
+    elements.mediaLibraryList.replaceChildren(makeEmpty("collection-play", "아직 관리 중인 음원이 없어요."));
+    return;
+  }
+  elements.mediaLibraryList.replaceChildren(...items.map((item, index) => {
+    const row = makeRow();
+    const rights = item.rights_note ? makeText("p", "item-meta mb-0 mt-1 text-truncate", `권리 확인 · ${item.rights_note}`) : null;
+    const file = makeText(
+      "span",
+      "track-meta hide-xs text-end",
+      item.original_filename
+        ? `${formatBytes(item.size_bytes)} · ${formatTime(item.duration_seconds || 0)}`
+        : "파일 등록 대기",
+    );
+    if (item.original_filename) file.title = item.original_filename;
+    const [statusLabel, statusTone] = mediaStatusLabels[item.status] || [item.status, "is-muted"];
+    const status = makeStatus(statusLabel, statusTone);
+    status.title = item.status;
+    row.append(
+      makeText("span", "track-rank", String(index + 1)),
+      makeCover(item.title, thumbByTrack.get(item.track_id)),
+      makeTrackMain(item.title, item.artist_or_channel || "가수·채널 미입력", rights),
+      file,
+      status,
+    );
+    return row;
+  }));
+}
+
+async function loadMediaLibrary() {
+  try {
+    mediaItems = await request("/api/media");
+    renderMediaLibrary();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+/* ---------- 플레이리스트 ---------- */
+
+function currentPlaylist() {
+  return playlists.find((playlist) => playlist.id === selectedPlaylistId);
+}
+
+function tracksById() {
+  return new Map([...(currentPlaylist()?.items || []), ...readyTracks].map((track) => [track.id, track]));
+}
+
 function hasUnsavedPlaylistChanges() {
   const playlist = currentPlaylist();
   if (!playlist) return false;
@@ -572,39 +685,201 @@ function updatePlaylistActionState() {
   const playlist = currentPlaylist();
   const disabled = !playlist;
   const hasTracks = editingTrackIds.length > 0;
-  elements.playlistSaveButton.disabled = disabled;
+  const dirty = hasUnsavedPlaylistChanges();
+  elements.playlistSaveButton.disabled = disabled || !dirty;
   elements.playlistActivateButton.disabled = disabled || !hasTracks;
   elements.playlistPlayButton.disabled = disabled || !hasTracks;
   elements.playlistEditButton.disabled = disabled;
   elements.playlistDeleteButton.disabled = disabled;
-  elements.playlistAddTrack.disabled = disabled || !readyTracks.length;
-  elements.playlistDirtyBadge.classList.toggle("d-none", !hasUnsavedPlaylistChanges());
+  elements.playlistDirtyBadge.classList.toggle("d-none", !dirty);
 }
 
-function currentPlaylist() {
-  return playlists.find((playlist) => playlist.id === elements.playlistSelect.value);
+function makeCollage(tracks, fallbackTitle) {
+  const collage = document.createElement("div");
+  fillCollage(collage, tracks, fallbackTitle);
+  return collage;
 }
 
-function renderPlaylistSelectors(selectedPlaylistId = null) {
-  elements.playlistSelect.replaceChildren(...playlists.map((playlist) => {
-    const option = document.createElement("option");
-    option.value = playlist.id;
-    option.textContent = `${playlist.is_active ? "● " : ""}${playlist.name}`;
-    return option;
-  }));
-  elements.readyTrackSelect.replaceChildren(...readyTracks.map((track) => {
-    const option = document.createElement("option");
-    option.value = track.id;
-    option.textContent = `${track.title} · ${track.artist_or_channel || "가수 미입력"}`;
-    return option;
-  }));
+function fillCollage(collage, tracks, fallbackTitle) {
+  const covers = tracks.slice(0, 4);
+  collage.className = `cover-collage${covers.length < 4 ? " is-single" : ""}`;
+  collage.setAttribute("aria-hidden", "true");
+  if (covers.length < 4) {
+    const first = covers[0];
+    collage.replaceChildren(makeCover(first?.title || fallbackTitle, first ? thumbByTrack.get(first.id) : null));
+  } else {
+    collage.replaceChildren(...covers.map((track) => makeCover(track.title, thumbByTrack.get(track.id))));
+  }
+}
 
-  if (selectedPlaylistId && playlists.some((item) => item.id === selectedPlaylistId)) {
-    elements.playlistSelect.value = selectedPlaylistId;
+function selectPlaylist(playlistId) {
+  selectedPlaylistId = playlistId;
+  const playlist = currentPlaylist();
+  editingTrackIds = playlist ? playlist.items.map((item) => item.id) : [];
+  renderPlaylistCards();
+  renderPlaylistEditor();
+}
+
+function renderPlaylistCards() {
+  const cards = playlists.map((playlist) => {
+    const card = document.createElement("div");
+    card.className = `album-card${playlist.id === selectedPlaylistId ? " is-selected" : ""}`;
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-pressed", String(playlist.id === selectedPlaylistId));
+    card.setAttribute("aria-label", `${playlist.name} 편집`);
+
+    const art = document.createElement("div");
+    art.className = "album-art-wrap";
+    art.append(makeCollage(playlist.items, playlist.name));
+    if (playlist.is_active) art.append(makeText("span", "album-badge", "기본"));
+    const play = makeButton("btn play-btn is-accent album-play", "play-fill", "", `${playlist.name} 지금 재생`);
+    play.disabled = !playlist.items.length;
+    play.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (selectedPlaylistId !== playlist.id) selectPlaylist(playlist.id);
+      elements.playlistPlayButton.click();
+    });
+    art.append(play);
+
+    card.append(
+      art,
+      makeText("p", "album-name", playlist.name),
+      makeText("p", "album-meta", `${playlist.items.length}곡 · ${formatTime(playlist.total_duration_seconds || 0)}`),
+    );
+    card.addEventListener("click", () => selectPlaylist(playlist.id));
+    card.addEventListener("keydown", (event) => {
+      if (event.target !== card || (event.key !== "Enter" && event.key !== " ")) return;
+      event.preventDefault();
+      selectPlaylist(playlist.id);
+    });
+    return card;
+  });
+
+  const create = document.createElement("button");
+  create.type = "button";
+  create.className = "album-card is-new";
+  const newArt = document.createElement("div");
+  newArt.className = "new-art mb-2";
+  newArt.append(makeIcon("plus-lg"));
+  create.append(newArt, makeText("p", "album-name", "새 플레이리스트"), makeText("p", "album-meta", "목록 만들기"));
+  create.addEventListener("click", () => {
+    elements.playlistCreateForm.classList.remove("d-none");
+    elements.playlistName.focus();
+  });
+
+  elements.playlistCards.replaceChildren(...cards, create);
+}
+
+function renderPlaylistEditor() {
+  const playlist = currentPlaylist();
+  elements.playlistHeroTitle.textContent = playlist ? playlist.name : "플레이리스트를 만들어 주세요";
+  elements.playlistHeroDesc.textContent = playlist
+    ? playlist.description || ""
+    : "위의 ＋ 카드로 새 목록을 만들 수 있어요.";
+  elements.playlistActiveBadge.classList.toggle("d-none", !playlist?.is_active);
+  renderPlaylistQueue();
+}
+
+function renderPlaylistQueue() {
+  const byId = tracksById();
+  const queueTracks = editingTrackIds.map((id) => ({ id, ...(byId.get(id) || { title: "알 수 없는 곡" }) }));
+  const seconds = queueTracks.reduce((total, track) => total + (track.duration_seconds || 0), 0);
+  elements.playlistDuration.textContent = `${editingTrackIds.length}곡 · 총 ${formatTime(seconds)}`;
+  fillCollage(elements.playlistHeroCover, queueTracks, currentPlaylist()?.name || "♪");
+
+  if (!editingTrackIds.length) {
+    elements.playlistQueue.replaceChildren(makeEmpty(
+      "music-note-list",
+      currentPlaylist() ? "아직 담긴 곡이 없어요. 오른쪽에서 ＋ 로 곡을 담아 주세요." : "편집할 플레이리스트가 없어요.",
+    ));
+  } else {
+    elements.playlistQueue.replaceChildren(...queueTracks.map((track, index) => {
+      const row = makeRow();
+      const up = makeButton("btn btn-ghost icon-btn btn-sm", "chevron-up", "", "위로 옮기기");
+      up.disabled = index === 0;
+      up.addEventListener("click", () => movePlaylistTrack(index, -1));
+      const down = makeButton("btn btn-ghost icon-btn btn-sm", "chevron-down", "", "아래로 옮기기");
+      down.disabled = index === editingTrackIds.length - 1;
+      down.addEventListener("click", () => movePlaylistTrack(index, 1));
+      const remove = makeButton("btn btn-ghost icon-btn btn-sm", "x-lg", "", "목록에서 빼기");
+      remove.addEventListener("click", () => {
+        editingTrackIds.splice(index, 1);
+        renderPlaylistQueue();
+      });
+      const actions = document.createElement("div");
+      actions.className = "track-actions";
+      actions.append(up, down, remove);
+      row.append(
+        makeText("span", "track-rank", String(index + 1)),
+        makeCover(track.title, thumbByTrack.get(track.id), "sm"),
+        makeTrackMain(track.title, track.artist_or_channel || "가수 미입력"),
+        makeText("span", "track-meta", track.duration_seconds ? formatTime(track.duration_seconds) : ""),
+        actions,
+      );
+      return row;
+    }));
+  }
+  renderReadyTracks();
+  updatePlaylistActionState();
+}
+
+function renderReadyTracks() {
+  const query = elements.readyTrackSearch.value.trim().toLowerCase();
+  elements.readyTrackCount.textContent = `${readyTracks.length}곡 준비됨`;
+  const matches = readyTracks.filter((track) =>
+    !query || `${track.title} ${track.artist_or_channel || ""}`.toLowerCase().includes(query));
+  if (!readyTracks.length) {
+    elements.readyTrackList.replaceChildren(makeEmpty("cloud-arrow-up", "재생 준비된 곡이 없어요. 아래 ‘직접 음원 등록’이나 신청곡 승인에서 음원을 준비해 주세요."));
+    return;
+  }
+  if (!matches.length) {
+    elements.readyTrackList.replaceChildren(makeEmpty("search", "찾는 곡이 없어요."));
+    return;
+  }
+  const hasPlaylist = Boolean(currentPlaylist());
+  elements.readyTrackList.replaceChildren(...matches.map((track) => {
+    const included = editingTrackIds.includes(track.id);
+    const row = makeRow(track.id === highlightTrackId ? "is-highlight" : "");
+    row.dataset.trackId = track.id;
+    const add = included
+      ? makeButton("btn btn-ghost icon-btn btn-sm text-success", "check2", "", "이미 담긴 곡")
+      : makeButton("btn btn-outline-light icon-btn btn-sm", "plus-lg", "", "플레이리스트에 담기");
+    add.disabled = included || !hasPlaylist;
+    add.addEventListener("click", () => {
+      if (editingTrackIds.includes(track.id)) {
+        showNotice("이미 이 플레이리스트에 들어 있는 곡입니다.", "warning");
+        return;
+      }
+      editingTrackIds.push(track.id);
+      renderPlaylistQueue();
+    });
+    row.append(
+      makeCover(track.title, thumbByTrack.get(track.id), "sm"),
+      makeTrackMain(track.title, track.artist_or_channel || "가수 미입력"),
+      makeText("span", "track-meta", track.duration_seconds ? formatTime(track.duration_seconds) : ""),
+      add,
+    );
+    return row;
+  }));
+}
+
+function movePlaylistTrack(index, offset) {
+  const target = index + offset;
+  [editingTrackIds[index], editingTrackIds[target]] = [editingTrackIds[target], editingTrackIds[index]];
+  renderPlaylistQueue();
+}
+
+function renderPlaylistSelectors(selectedId = null) {
+  if (selectedId && playlists.some((item) => item.id === selectedId)) {
+    selectedPlaylistId = selectedId;
+  } else if (!playlists.some((item) => item.id === selectedPlaylistId)) {
+    selectedPlaylistId = playlists[0]?.id ?? null;
   }
   const playlist = currentPlaylist();
   editingTrackIds = playlist ? playlist.items.map((item) => item.id) : [];
-  renderPlaylistQueue();
+  renderPlaylistCards();
+  renderPlaylistEditor();
   renderSchedulePlaylistOptions();
 }
 
@@ -618,61 +893,24 @@ function renderSchedulePlaylistOptions() {
   }));
 }
 
-function renderPlaylistQueue() {
-  const tracksById = new Map([...(currentPlaylist()?.items || []), ...readyTracks].map((track) => [track.id, track]));
-  const seconds = editingTrackIds.reduce((total, id) => total + (tracksById.get(id)?.duration_seconds || 0), 0);
-  elements.playlistDuration.textContent = `${editingTrackIds.length}곡 · 총 ${formatTime(seconds)}`;
-  if (!editingTrackIds.length) {
-    elements.playlistQueue.innerHTML = '<p class="small text-secondary mb-0">아직 편성된 곡이 없습니다.</p>';
-    updatePlaylistActionState();
-    return;
-  }
-  elements.playlistQueue.replaceChildren(...editingTrackIds.map((trackId, index) => {
-    const track = tracksById.get(trackId);
-    const duration = track?.duration_seconds || 0;
-    const durationSuffix = duration > 0 ? ` (${formatTime(duration)})` : "";
-    const row = document.createElement("div");
-    row.className = "playlist-queue-item";
-    const label = makeText("span", "small", `${index + 1}. ${track?.title || "알 수 없는 곡"}${durationSuffix}`);
-    const controls = document.createElement("div");
-    controls.className = "btn-group btn-group-sm";
-    const up = makeText("button", "btn btn-outline-light", "↑");
-    up.type = "button";
-    up.disabled = index === 0;
-    up.addEventListener("click", () => movePlaylistTrack(index, -1));
-    const down = makeText("button", "btn btn-outline-light", "↓");
-    down.type = "button";
-    down.disabled = index === editingTrackIds.length - 1;
-    down.addEventListener("click", () => movePlaylistTrack(index, 1));
-    const remove = makeText("button", "btn btn-outline-danger", "삭제");
-    remove.type = "button";
-    remove.addEventListener("click", () => {
-      editingTrackIds.splice(index, 1);
-      renderPlaylistQueue();
-    });
-    controls.append(up, down, remove);
-    row.append(label, controls);
-    return row;
-  }));
-  updatePlaylistActionState();
-}
-
-function movePlaylistTrack(index, offset) {
-  const target = index + offset;
-  [editingTrackIds[index], editingTrackIds[target]] = [editingTrackIds[target], editingTrackIds[index]];
-  renderPlaylistQueue();
-}
-
-async function loadPlaylistBuilder(selectedPlaylistId = null) {
+async function loadPlaylistBuilder(selectedId = null) {
   try {
     [readyTracks, playlists] = await Promise.all([
       request("/api/tracks"),
       request("/api/playlists"),
     ]);
-    renderPlaylistSelectors(selectedPlaylistId);
+    renderPlaylistSelectors(selectedId);
   } catch (error) {
     showError(error);
   }
+}
+
+function highlightReadyTrack(trackId) {
+  if (!trackId) return;
+  highlightTrackId = trackId;
+  elements.readyTrackSearch.value = "";
+  renderReadyTracks();
+  elements.readyTrackList.querySelector(`[data-track-id="${trackId}"]`)?.scrollIntoView({ block: "nearest" });
 }
 
 elements.directUploadForm.addEventListener("submit", async (event) => {
@@ -697,13 +935,11 @@ elements.directUploadForm.addEventListener("submit", async (event) => {
     elements.directApplyLoudnorm.checked = true;
     await Promise.all([
       loadMediaLibrary(),
-      loadPlaylistBuilder(elements.playlistSelect.value),
+      loadPlaylistBuilder(selectedPlaylistId),
     ]);
-    if (uploaded?.track_id) {
-      elements.readyTrackSelect.value = uploaded.track_id;
-    }
+    highlightReadyTrack(uploaded?.track_id);
     const normLabel = uploaded?.loudnorm_applied ? " (Loudness 정규화 완료)" : "";
-    showNotice(`'${uploadedTitle}' 음원이 바로 등록되었습니다${normLabel}.`);
+    showNotice(`'${uploadedTitle}' 음원이 바로 등록되었습니다${normLabel}. 오른쪽 목록에서 ＋ 로 담을 수 있어요.`);
   } catch (error) {
     showError(error);
   } finally {
@@ -715,7 +951,7 @@ elements.directUploadForm.addEventListener("submit", async (event) => {
 elements.directYtDlpForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   elements.directYtDlpSubmit.disabled = true;
-  elements.directYtDlpSubmit.textContent = "다운로드 중…";
+  elements.directYtDlpSubmit.lastChild.textContent = "다운로드 중…";
   const requestedTitle = elements.directYtDlpTitle.value.trim();
   try {
     const result = await request("/api/media/direct-ytdlp", {
@@ -727,23 +963,23 @@ elements.directYtDlpForm.addEventListener("submit", async (event) => {
         apply_loudnorm: elements.directYtDlpApplyLoudnorm.checked,
       }),
     });
+    const videoId = youtubeIdFromUrl(elements.directYtDlpUrl.value);
+    if (result?.track_id && videoId) thumbByTrack.set(result.track_id, videoId);
     elements.directYtDlpForm.reset();
     elements.directYtDlpApplyLoudnorm.checked = true;
     await Promise.all([
       loadReviewList(),
       loadMediaLibrary(),
-      loadPlaylistBuilder(elements.playlistSelect.value),
+      loadPlaylistBuilder(selectedPlaylistId),
     ]);
-    if (result?.track_id) {
-      elements.readyTrackSelect.value = result.track_id;
-    }
+    highlightReadyTrack(result?.track_id);
     const normLabel = result?.loudnorm_applied ? " (Loudness 정규화 완료)" : "";
     showNotice(`'${requestedTitle}' 음원을 yt-dlp로 내려받았습니다${normLabel}.`);
   } catch (error) {
     showError(error);
   } finally {
     elements.directYtDlpSubmit.disabled = false;
-    elements.directYtDlpSubmit.textContent = "⬇ yt-dlp 받기";
+    elements.directYtDlpSubmit.lastChild.textContent = "yt-dlp 받기";
   }
 });
 
@@ -758,6 +994,7 @@ elements.playlistCreateForm.addEventListener("submit", async (event) => {
       }),
     });
     elements.playlistCreateForm.reset();
+    elements.playlistCreateForm.classList.add("d-none");
     await loadPlaylistBuilder(created.id);
     showNotice(`플레이리스트 '${created.name}'을(를) 만들었습니다.`);
   } catch (error) {
@@ -765,22 +1002,12 @@ elements.playlistCreateForm.addEventListener("submit", async (event) => {
   }
 });
 
-elements.playlistSelect.addEventListener("change", () => {
-  const playlist = currentPlaylist();
-  editingTrackIds = playlist ? playlist.items.map((item) => item.id) : [];
-  renderPlaylistQueue();
+elements.playlistCreateCancel.addEventListener("click", () => {
+  elements.playlistCreateForm.reset();
+  elements.playlistCreateForm.classList.add("d-none");
 });
 
-elements.playlistAddTrack.addEventListener("click", () => {
-  const trackId = elements.readyTrackSelect.value;
-  if (!trackId) return;
-  if (editingTrackIds.includes(trackId)) {
-    showNotice("이미 이 플레이리스트에 들어 있는 곡입니다.", "warning");
-    return;
-  }
-  editingTrackIds.push(trackId);
-  renderPlaylistQueue();
-});
+elements.readyTrackSearch.addEventListener("input", renderReadyTracks);
 
 async function savePlaylistItems(playlist) {
   await request(`/api/playlists/${playlist.id}/items`, {
@@ -837,7 +1064,7 @@ elements.playlistPlayButton.addEventListener("click", async () => {
   }
 });
 
-elements.playlistRefreshButton.addEventListener("click", () => loadPlaylistBuilder(elements.playlistSelect.value));
+elements.playlistRefreshButton.addEventListener("click", () => loadPlaylistBuilder(selectedPlaylistId));
 
 elements.playlistEditButton.addEventListener("click", async () => {
   const playlist = currentPlaylist();
@@ -862,17 +1089,20 @@ elements.playlistDeleteButton.addEventListener("click", async () => {
   if (!playlist || !window.confirm(`'${playlist.name}' 목록을 삭제할까요?`)) return;
   try {
     await request(`/api/playlists/${playlist.id}`, { method: "DELETE" });
+    selectedPlaylistId = null;
     await loadPlaylistBuilder();
   } catch (error) {
     showError(error);
   }
 });
 
+/* ---------- 자동 스케줄 ---------- */
+
 const weekdayLabels = ["월", "화", "수", "목", "금", "토", "일"];
 
 function createScheduleEditForm(schedule) {
   const form = document.createElement("form");
-  form.className = "inline-schedule-form border-top mt-3 pt-3 d-none";
+  form.className = "sub-panel d-none";
 
   const row = document.createElement("div");
   row.className = "row g-2";
@@ -885,6 +1115,8 @@ function createScheduleEditForm(schedule) {
   nameInput.value = schedule.name;
   nameInput.maxLength = 200;
   nameInput.required = true;
+  nameInput.id = `schedule-${schedule.id}-name`;
+  nameLabel.htmlFor = nameInput.id;
   nameCol.append(nameLabel, nameInput);
 
   const startCol = document.createElement("div");
@@ -895,6 +1127,8 @@ function createScheduleEditForm(schedule) {
   startInput.type = "time";
   startInput.value = schedule.start_time.slice(0, 5);
   startInput.required = true;
+  startInput.id = `schedule-${schedule.id}-start`;
+  startLabel.htmlFor = startInput.id;
   startCol.append(startLabel, startInput);
 
   const endCol = document.createElement("div");
@@ -905,6 +1139,8 @@ function createScheduleEditForm(schedule) {
   endInput.type = "time";
   endInput.value = schedule.end_time.slice(0, 5);
   endInput.required = true;
+  endInput.id = `schedule-${schedule.id}-end`;
+  endLabel.htmlFor = endInput.id;
   endCol.append(endLabel, endInput);
 
   const volCol = document.createElement("div");
@@ -917,34 +1153,35 @@ function createScheduleEditForm(schedule) {
   volInput.max = "100";
   volInput.value = String(schedule.volume);
   volInput.required = true;
+  volInput.id = `schedule-${schedule.id}-volume`;
+  volLabel.htmlFor = volInput.id;
   volCol.append(volLabel, volInput);
 
   const daysCol = document.createElement("div");
   daysCol.className = "col-12";
   const daysWrap = document.createElement("div");
-  daysWrap.className = "d-flex flex-wrap gap-3";
+  daysWrap.className = "weekday-chips";
+  daysWrap.setAttribute("role", "group");
+  daysWrap.setAttribute("aria-label", "요일 선택");
   const dayCheckboxes = weekdayLabels.map((label, dayIndex) => {
-    const wrapper = document.createElement("label");
-    wrapper.className = "form-check small";
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
-    checkbox.className = "form-check-input";
+    checkbox.className = "btn-check";
+    checkbox.autocomplete = "off";
+    checkbox.id = `schedule-${schedule.id}-weekday-${dayIndex}`;
     checkbox.checked = schedule.weekdays.includes(dayIndex);
-    const text = document.createElement("span");
-    text.className = "ms-1";
-    text.textContent = label;
-    wrapper.append(checkbox, text);
-    daysWrap.append(wrapper);
+    const chip = makeText("label", "btn btn-sm btn-outline-light weekday-chip", label);
+    chip.htmlFor = checkbox.id;
+    daysWrap.append(checkbox, chip);
     return checkbox;
   });
-  daysCol.append(daysWrap);
+  daysCol.append(makeText("span", "form-label small d-block mb-1", "요일"), daysWrap);
 
   const actionsCol = document.createElement("div");
   actionsCol.className = "col-12 d-flex gap-2 mt-2";
   const saveButton = makeText("button", "btn btn-sm btn-primary", "수정 저장");
   saveButton.type = "submit";
-  const cancelButton = makeText("button", "btn btn-sm btn-outline-secondary", "취소");
-  cancelButton.type = "button";
+  const cancelButton = makeButton("btn btn-sm btn-ghost", "", "취소");
   cancelButton.addEventListener("click", () => form.classList.add("d-none"));
   actionsCol.append(saveButton, cancelButton);
 
@@ -978,42 +1215,60 @@ function createScheduleEditForm(schedule) {
 
 function renderSchedules() {
   if (!schedules.length) {
-    elements.scheduleList.innerHTML = '<p class="small text-secondary mb-0">등록된 스케줄이 없습니다.</p>';
+    elements.scheduleList.replaceChildren(makeEmpty("alarm", "등록된 스케줄이 없어요. 아래에서 새 스케줄을 추가해 주세요."));
     return;
   }
   elements.scheduleList.replaceChildren(...schedules.map((schedule) => {
-    const article = document.createElement("article");
-    article.className = "request-item border rounded-3 p-3";
-    const header = document.createElement("div");
-    header.className = "d-flex flex-wrap justify-content-between gap-3";
-    const details = document.createElement("div");
-    details.append(
-      makeText("h3", "h6 fw-bold mb-1", schedule.name),
-      makeText("p", "small mb-1", `${schedule.weekdays.map((day) => weekdayLabels[day]).join("·")} ${schedule.start_time.slice(0, 5)}–${schedule.end_time.slice(0, 5)}`),
-      makeText("p", "small text-secondary mb-0", `${schedule.playlist_name} · 볼륨 ${schedule.volume}% · Asia/Seoul`),
-    );
-    const badge = makeText("span", `badge ${schedule.is_enabled ? "text-bg-success" : "text-bg-secondary"}`, schedule.is_enabled ? "사용 중" : "중지됨");
-    header.append(details, badge);
-    article.append(header);
+    const card = document.createElement("article");
+    card.className = `track-card${schedule.is_enabled ? "" : " is-disabled"}`;
+
+    const line = document.createElement("div");
+    line.className = "schedule-card";
+
+    const clock = document.createElement("div");
+    clock.className = "schedule-clock";
+    const time = makeText("div", "schedule-time", `${schedule.start_time.slice(0, 5)} – ${schedule.end_time.slice(0, 5)}`);
+    const days = makeText("small", "schedule-days", "");
+    days.setAttribute("aria-label", `요일 ${schedule.weekdays.map((day) => weekdayLabels[day]).join(", ")}`);
+    weekdayLabels.forEach((label, dayIndex) => {
+      days.append(makeText("span", schedule.weekdays.includes(dayIndex) ? "is-on" : "", label));
+    });
+    time.append(days);
+    clock.append(time);
+
+    const info = document.createElement("div");
+    info.className = "schedule-info";
+    const volume = makeText("p", "track-sub", "");
+    volume.append(makeIcon("music-note-list", "me-1"), schedule.playlist_name, " · ", makeIcon("volume-up", "mx-1"), `${schedule.volume}%`);
+    const main = document.createElement("div");
+    main.className = "track-main";
+    main.append(makeText("p", "track-title", schedule.name), volume);
+    info.append(makeCover(schedule.playlist_name, null, "lg"), main);
+
+    const toggleWrap = document.createElement("div");
+    toggleWrap.className = "form-check form-switch mb-0 d-flex align-items-center gap-2";
+    const toggle = document.createElement("input");
+    toggle.className = "form-check-input m-0";
+    toggle.type = "checkbox";
+    toggle.setAttribute("role", "switch");
+    toggle.id = `schedule-${schedule.id}-enabled`;
+    toggle.checked = schedule.is_enabled;
+    toggle.addEventListener("change", () => {
+      toggle.disabled = true;
+      updateSchedule(schedule.id, { is_enabled: toggle.checked });
+    });
+    const toggleLabel = makeText("label", "form-check-label small text-secondary", schedule.is_enabled ? "사용 중" : "꺼짐");
+    toggleLabel.htmlFor = toggle.id;
+    toggleWrap.append(toggle, toggleLabel);
 
     const editForm = createScheduleEditForm(schedule);
-
-    const controls = document.createElement("div");
-    controls.className = "d-flex flex-wrap align-items-center gap-2 mt-3";
-    const toggle = makeText("button", "btn btn-sm btn-outline-info", schedule.is_enabled ? "사용 중지" : "다시 사용");
-    toggle.type = "button";
-    toggle.addEventListener("click", () => updateSchedule(schedule.id, { is_enabled: !schedule.is_enabled }));
-    const edit = makeText("button", "btn btn-sm btn-outline-light", "수정");
-    edit.type = "button";
+    const actions = document.createElement("div");
+    actions.className = "track-actions";
+    const edit = makeButton("btn btn-ghost icon-btn", "pencil", "", "수정");
     edit.addEventListener("click", () => editForm.classList.toggle("d-none"));
-
-    const remove = makeText("button", "btn btn-sm btn-outline-danger", "삭제");
-    remove.type = "button";
-    const confirmDelete = makeText("button", "btn btn-sm btn-danger d-none", "정말 삭제");
-    confirmDelete.type = "button";
-    const cancelDelete = makeText("button", "btn btn-sm btn-outline-secondary d-none", "취소");
-    cancelDelete.type = "button";
-
+    const remove = makeButton("btn btn-ghost icon-btn", "trash3", "", "삭제");
+    const confirmDelete = makeButton("btn btn-sm btn-danger d-none", "", "정말 삭제");
+    const cancelDelete = makeButton("btn btn-sm btn-ghost d-none", "", "취소");
     remove.addEventListener("click", () => {
       remove.classList.add("d-none");
       confirmDelete.classList.remove("d-none");
@@ -1025,10 +1280,11 @@ function renderSchedules() {
       cancelDelete.classList.add("d-none");
     });
     confirmDelete.addEventListener("click", () => deleteSchedule(schedule));
+    actions.append(edit, remove, confirmDelete, cancelDelete);
 
-    controls.append(toggle, edit, remove, confirmDelete, cancelDelete);
-    article.append(controls, editForm);
-    return article;
+    line.append(clock, info, toggleWrap, actions);
+    card.append(line, editForm);
+    return card;
   }));
 }
 
@@ -1086,6 +1342,7 @@ async function updateSchedule(scheduleId, changes) {
     showNotice("스케줄 설정을 저장했습니다.");
   } catch (error) {
     showError(error);
+    renderSchedules();
   }
 }
 
@@ -1100,6 +1357,8 @@ async function deleteSchedule(schedule) {
 }
 
 elements.scheduleRefreshButton.addEventListener("click", loadSchedules);
+
+/* ---------- 재생 버튼 · 볼륨 ---------- */
 
 document.querySelectorAll("[data-action]").forEach((button) => {
   button.addEventListener("click", async () => {
@@ -1118,9 +1377,7 @@ document.querySelectorAll("[data-action]").forEach((button) => {
   });
 });
 
-elements.volume.addEventListener("input", () => {
-  elements.volumeValue.textContent = `${elements.volume.value}%`;
-});
+elements.volume.addEventListener("input", renderVolumeFill);
 
 elements.volume.addEventListener("change", async () => {
   try {
@@ -1161,9 +1418,10 @@ elements.mediaRefreshButton.addEventListener("click", loadMediaLibrary);
 elements.userRefreshButton.addEventListener("click", loadPendingUsers);
 
 async function refreshPlayer({ silent = false } = {}) {
+  const label = elements.playerRefreshButton.querySelector("span");
   if (!silent) {
     elements.playerRefreshButton.disabled = true;
-    elements.playerRefreshButton.textContent = "확인 중…";
+    label.textContent = "확인 중…";
   }
   try {
     render(await request("/api/player/status", { silent }));
@@ -1180,35 +1438,50 @@ async function refreshPlayer({ silent = false } = {}) {
   } finally {
     if (!silent) {
       elements.playerRefreshButton.disabled = false;
-      elements.playerRefreshButton.textContent = "상태 새로고침";
+      label.textContent = "상태 새로고침";
     }
   }
 }
 
 elements.playerRefreshButton.addEventListener("click", () => refreshPlayer({ silent: false }));
+
+/* ---------- 운영 상태 ---------- */
+
 const operationsStatus = document.querySelector("#operations-status");
 const operationsHistory = document.querySelector("#operations-history");
+const operationsCard = document.querySelector("#operations-card");
 const emergencyStop = document.querySelector("#emergency-stop");
 const emergencyRelease = document.querySelector("#emergency-release");
 const serviceLabels = {
   online: "정상", offline: "연결 실패", simulation: "모의 재생",
   running: "실행 중", inactive: "꺼짐", unverified: "미확인",
 };
+const serviceTones = {
+  online: "is-ok", running: "is-ok", simulation: "is-info", offline: "is-danger",
+};
 let operationsPending = false;
+
+function makeOpsChip(name, value, tone = "") {
+  const chip = makeText("span", `ops-chip ${tone}`.trim(), name ? `${name} ` : "");
+  chip.append(makeText("strong", "", value));
+  return chip;
+}
 
 async function refreshOperations() {
   if (operationsPending) return;
   operationsPending = true;
   try {
     const state = await request("/api/player/operations", { silent: true });
-    operationsStatus.textContent = [
+    const chips = [
       ["웹", state.web], ["DB", state.database], ["MPD", state.mpd],
       ["오디오", state.audio], ["스케줄러", state.scheduler],
-    ].map(([name, value]) => `${name} ${serviceLabels[value]}`).join(" · ")
-      + (state.emergency_stopped ? " · 비상 정지 중" : "");
+    ].map(([name, value]) => makeOpsChip(name, serviceLabels[value] || value, serviceTones[value]));
+    if (state.emergency_stopped) chips.unshift(makeOpsChip("", "비상 정지 중", "is-danger"));
+    operationsStatus.replaceChildren(...chips);
+    operationsCard.classList.toggle("is-emergency", Boolean(state.emergency_stopped));
     emergencyRelease.disabled = !state.emergency_stopped;
   } catch {
-    operationsStatus.textContent = "운영 상태를 조회할 수 없습니다. 웹 또는 DB 연결을 확인해 주세요.";
+    operationsStatus.replaceChildren(makeOpsChip("상태", "조회 실패 · 웹 또는 DB 연결을 확인해 주세요", "is-danger"));
   } finally {
     operationsPending = false;
   }
@@ -1223,9 +1496,14 @@ async function refreshOperationsHistory() {
         label: error_code ? `${result} · ${error_code}` : result, at,
       })),
     ].sort((a, b) => new Date(b.at) - new Date(a.at));
-    operationsHistory.replaceChildren(...rows.map(({ label, at }) =>
-      makeText("li", "", `${new Date(at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })} · ${label}`)
-    ));
+    operationsHistory.replaceChildren(...rows.map(({ label, at }) => {
+      const row = makeText("li", "", "");
+      row.append(
+        makeText("span", "text-faint me-2", new Date(at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })),
+        label,
+      );
+      return row;
+    }));
     if (!rows.length) operationsHistory.append(makeText("li", "", "기록이 없습니다."));
   } catch {
     operationsHistory.replaceChildren(makeText("li", "", "이력을 조회할 수 없습니다."));
@@ -1263,8 +1541,18 @@ elements.reviewFilters.addEventListener("click", (event) => {
   renderReviewList();
 });
 
+/* ---------- 왼쪽 메뉴 ---------- */
+
 const tabButtons = [...document.querySelectorAll("#admin-menu [data-tab]")];
 const tabPanels = [...document.querySelectorAll("[data-tab-panel]")];
+const tabGlows = {
+  playback: "rgba(139, 124, 255, 0.3)",
+  playlists: "rgba(255, 111, 174, 0.22)",
+  schedules: "rgba(76, 230, 226, 0.2)",
+  requests: "rgba(251, 191, 36, 0.18)",
+  media: "rgba(52, 211, 153, 0.18)",
+  users: "rgba(96, 165, 250, 0.2)",
+};
 const hashToTab = {
   playback: "playback",
   "playback-control": "playback",
@@ -1298,17 +1586,22 @@ function activateTab(tabName, { updateHash = true } = {}) {
     panel.hidden = !active;
   });
 
+  elements.appMain.style.setProperty("--page-glow", tabGlows[validTab]);
+
   if (updateHash && window.location.hash !== `#${validTab}`) {
     window.history.replaceState(null, "", `#${validTab}`);
+    window.scrollTo({ top: 0 });
   }
 }
 
 tabButtons.forEach((button, index) => {
   button.addEventListener("click", () => activateTab(button.dataset.tab));
   button.addEventListener("keydown", (event) => {
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+    const backward = event.key === "ArrowLeft" || event.key === "ArrowUp";
+    if (!forward && !backward) return;
     event.preventDefault();
-    const offset = event.key === "ArrowRight" ? 1 : -1;
+    const offset = forward ? 1 : -1;
     const nextButton = tabButtons[(index + offset + tabButtons.length) % tabButtons.length];
     nextButton.focus();
     activateTab(nextButton.dataset.tab);
@@ -1322,6 +1615,8 @@ window.addEventListener("hashchange", () => {
 
 const initialHash = window.location.hash.replace(/^#/, "");
 activateTab(hashToTab[initialHash] || "playback", { updateHash: false });
+
+/* ---------- 시작 ---------- */
 
 refreshOperations();
 window.setInterval(refreshOperations, 5000);

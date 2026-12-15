@@ -4,25 +4,58 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>학생 회원가입 · AX2 Classroom Jukebox</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261117-1" rel="stylesheet">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎵</text></svg>">
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+      integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB"
+      crossorigin="anonymous"
+    >
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261215-2" rel="stylesheet">
   </head>
   <body>
-    <main class="login-shell container py-5">
-      <section class="login-card rounded-4 p-4 p-md-5 shadow-lg mx-auto">
-        <p class="eyebrow mb-2">AX2 CLASSROOM</p>
-        <h1 class="h2 fw-bold">학생 회원가입</h1>
-        <p class="text-secondary">가입 신청 후 관리자가 승인하면 로그인할 수 있습니다.</p>
-        <div id="register-alert" class="alert d-none" role="alert"></div>
-        <form id="register-form" class="mt-4" novalidate>
-          <div class="mb-3"><label class="form-label" for="name">이름</label><input class="form-control form-control-lg" id="name" maxlength="100" required></div>
-          <div class="mb-3"><label class="form-label" for="email">이메일</label><input class="form-control form-control-lg" id="email" type="email" autocomplete="username" required></div>
-          <div class="mb-4"><label class="form-label" for="password">비밀번호 (8자 이상)</label><input class="form-control form-control-lg" id="password" type="password" autocomplete="new-password" minlength="8" required></div>
-          <button id="register-button" class="btn btn-primary btn-lg w-100" type="submit">가입 신청</button>
-        </form>
-        <p class="text-center mt-4 mb-0"><a href="/login">로그인으로 돌아가기</a></p>
-      </section>
-    </main>
-    <script src="{{ url_for('static', path='/register.js') }}?v=20261117-1" defer></script>
+    <div class="auth-shell">
+      <aside class="auth-art" aria-hidden="true">
+        <div class="d-flex align-items-center gap-2">
+          <span class="brand-mark"><i class="bi bi-music-note-beamed"></i></span>
+          <span class="brand-name"><strong>Classroom</strong><span>Jukebox</span></span>
+        </div>
+        <div class="cover-wall">
+          <span class="cover" data-initial="봄" style="--c1: hsl(292 78% 62%); --c2: hsl(330 68% 38%)"></span>
+          <span class="cover" data-initial="L" style="--c1: hsl(220 78% 62%); --c2: hsl(275 68% 38%)"></span>
+          <span class="cover" data-initial="R" style="--c1: hsl(340 78% 62%); --c2: hsl(35 68% 38%)"></span>
+          <span class="cover" data-initial="♪" style="--c1: hsl(172 78% 52%); --c2: hsl(227 68% 38%)"></span>
+          <span class="cover" data-initial="S" style="--c1: hsl(140 70% 55%); --c2: hsl(195 68% 34%)"></span>
+          <span class="cover" data-initial="우" style="--c1: hsl(18 85% 62%); --c2: hsl(73 68% 34%)"></span>
+          <span class="cover" data-initial="F" style="--c1: hsl(250 78% 66%); --c2: hsl(305 68% 38%)"></span>
+          <span class="cover" data-initial="M" style="--c1: hsl(48 90% 60%); --c2: hsl(103 68% 34%)"></span>
+        </div>
+        <div>
+          <h2>가입하고<br>첫 곡을 신청해 보세요</h2>
+          <p class="mb-0">가입 신청을 보내면 선생님이 확인한 뒤 승인해요. 승인되면 바로 로그인할 수 있어요.</p>
+        </div>
+      </aside>
+
+      <main class="auth-panel">
+        <section class="login-card">
+          <span class="brand-mark brand-mark-lg mb-4" aria-hidden="true"><i class="bi bi-music-note-beamed"></i></span>
+          <p class="eyebrow mb-2">AX2 CLASSROOM</p>
+          <h1 class="mb-2">학생 회원가입</h1>
+          <p class="text-secondary mb-0">가입 신청 후 관리자가 승인하면 로그인할 수 있습니다.</p>
+          <div id="register-alert" class="alert d-none mt-4 mb-0" role="alert"></div>
+          <form id="register-form" class="mt-4" novalidate>
+            <div class="mb-3"><label class="form-label" for="name">이름</label><input class="form-control form-control-lg" id="name" maxlength="100" placeholder="예: 김민지" required></div>
+            <div class="mb-3"><label class="form-label" for="email">이메일</label><input class="form-control form-control-lg" id="email" type="email" autocomplete="username" placeholder="name@example.com" required></div>
+            <div class="mb-4"><label class="form-label" for="password">비밀번호 <span class="text-secondary fw-normal small">(8자 이상)</span></label><input class="form-control form-control-lg" id="password" type="password" autocomplete="new-password" minlength="8" required></div>
+            <button id="register-button" class="btn btn-primary btn-lg w-100" type="submit">가입 신청</button>
+          </form>
+          <p class="login-foot mb-0">이미 계정이 있나요? <a href="/login">로그인으로 돌아가기</a></p>
+        </section>
+      </main>
+    </div>
+    <script src="{{ url_for('static', path='/register.js') }}?v=20261215-2" defer></script>
   </body>
 </html>

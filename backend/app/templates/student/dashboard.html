@@ -2,82 +2,134 @@
 <html lang="ko" data-bs-theme="dark">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="csrf-token" content="{{ csrf_token }}">
     <title>내 신청곡 · AX2 Classroom Jukebox</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎵</text></svg>">
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261209-4" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261215-2" rel="stylesheet">
   </head>
-  <body>
-    <main class="container py-4 py-md-5 student-shell">
-      <header class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
-        <div>
-          <p class="eyebrow mb-1">AX2 CLASSROOM</p>
-          <h1 class="h2 fw-bold mb-1">내 신청곡</h1>
-          <p class="text-secondary mb-0">{{ user.name }} 학생, 듣고 싶은 곡을 신청해 보세요.</p>
-        </div>
-        <button id="logout-button" class="btn btn-outline-light" type="button">로그아웃</button>
-      </header>
+  <body class="student-body">
+    <header class="student-topbar">
+      <div class="d-flex align-items-center gap-2">
+        <span class="brand-mark" aria-hidden="true"><i class="bi bi-music-note-beamed"></i></span>
+        <span class="brand-name"><strong>Classroom</strong><span>Jukebox</span></span>
+      </div>
+      <div class="d-flex align-items-center gap-2">
+        {% set initial = user.name[:1] %}
+        <span class="avatar avatar-sm" aria-hidden="true">{{ initial }}</span>
+        <span class="small fw-semibold d-none d-sm-inline">{{ user.name }}</span>
+        <button id="logout-button" class="btn btn-sm btn-ghost icon-btn" type="button" title="로그아웃" aria-label="로그아웃"><i class="bi bi-box-arrow-right" aria-hidden="true"></i></button>
+      </div>
+    </header>
 
+    <main class="student-main">
       <div id="student-alert" class="alert d-none" role="alert"></div>
 
-      <section class="student-card rounded-4 p-4 mb-4 shadow-lg">
-        <h2 class="h5 fw-bold mb-3">새 노래 신청</h2>
-        <p class="small text-secondary">YouTube 주소는 곡 식별과 검토에만 사용하며 음원을 자동으로 다운로드하지 않습니다.</p>
-        <form id="song-request-form" class="row g-3" novalidate>
-          <div class="col-12">
-            <label for="youtube-url" class="form-label">YouTube 영상 주소</label>
-            <input id="youtube-url" name="youtube_url" type="url" class="form-control" placeholder="https://www.youtube.com/watch?v=..." required>
-          </div>
-          <div class="col-md-7">
-            <label for="title" class="form-label">곡 제목</label>
-            <input id="title" name="title" class="form-control" maxlength="300" required>
-          </div>
-          <div class="col-md-5">
-            <label for="artist" class="form-label">가수 또는 채널</label>
-            <input id="artist" name="artist_or_channel" class="form-control" maxlength="300">
-          </div>
-          <div class="col-12">
-            <label for="comment" class="form-label">신청 메모</label>
-            <textarea id="comment" name="comment" class="form-control" rows="2" maxlength="500" placeholder="이 곡을 신청한 이유 등을 적어 주세요. (선택)"></textarea>
-          </div>
-          <div class="col-12">
-            <button id="request-button" class="btn btn-primary" type="submit">신청하기</button>
-            <button id="wish-button" class="btn btn-outline-info ms-2" type="button">Wish List에 담기</button>
-          </div>
-        </form>
+      <!-- 신청 -->
+      <section class="request-hero mb-4" aria-labelledby="request-form-heading">
+        <div class="preview-cover" aria-hidden="true">
+          <span id="preview-cover" class="cover" data-initial="♪"></span>
+          <p id="preview-caption">YouTube 주소를 넣으면 앨범 그림이 보여요</p>
+        </div>
+        <div class="min-w-0">
+          <p class="eyebrow mb-1">NEW REQUEST · {{ user.name }}</p>
+          <h1 id="request-form-heading" class="mb-2">듣고 싶은 노래,<br class="d-none d-md-inline"> 지금 신청해요</h1>
+          <p class="text-white-50 small mb-3">YouTube 주소는 곡 확인과 검토에만 쓰고, 음원을 자동으로 내려받지 않아요.</p>
+          <form id="song-request-form" class="row g-2" novalidate>
+            <div class="col-12">
+              <label for="youtube-url" class="visually-hidden">YouTube 영상 주소</label>
+              <div class="url-bar">
+                <i class="bi bi-youtube" aria-hidden="true"></i>
+                <input id="youtube-url" name="youtube_url" type="url" class="form-control" placeholder="YouTube 영상 주소를 붙여 넣어 주세요" required>
+              </div>
+            </div>
+            <div class="col-md-7">
+              <label for="title" class="form-label small">곡 제목</label>
+              <input id="title" name="title" class="form-control" maxlength="300" placeholder="예: 봄날의 산책" required>
+            </div>
+            <div class="col-md-5">
+              <label for="artist" class="form-label small">가수 또는 채널 <span class="text-white-50 fw-normal">(선택)</span></label>
+              <input id="artist" name="artist_or_channel" class="form-control" maxlength="300" placeholder="예: 어쿠스틱 콜라보">
+            </div>
+            <div class="col-12">
+              <label for="comment" class="form-label small">신청 메모 <span class="text-white-50 fw-normal">(선택)</span></label>
+              <textarea id="comment" name="comment" class="form-control" rows="2" maxlength="500" placeholder="이 곡을 신청한 이유 등을 적어 주세요."></textarea>
+            </div>
+            <div class="col-12 mt-3">
+              <div class="request-form-actions">
+                <button id="request-button" class="btn btn-primary btn-lg px-4" type="submit"><i class="bi bi-send-fill" aria-hidden="true"></i><span>신청하기</span></button>
+                <button id="wish-button" class="btn btn-outline-light btn-lg px-4" type="button"><i class="bi bi-bookmark-heart" aria-hidden="true"></i><span>Wish List에 담기</span></button>
+              </div>
+            </div>
+          </form>
+        </div>
       </section>
 
-      <section class="student-card rounded-4 p-4 mt-4 shadow-lg">
-        <div class="d-flex justify-content-between align-items-center mb-3">
+      <!-- 탭 -->
+      <nav class="seg-tabs mb-3" aria-label="목록 고르기" role="tablist">
+        <button class="btn seg-tab is-active" type="button" role="tab" data-student-tab="chart" aria-selected="true"><i class="bi bi-fire" aria-hidden="true"></i><span>인기 신청곡</span></button>
+        <button class="btn seg-tab" type="button" role="tab" data-student-tab="mine" aria-selected="false"><i class="bi bi-music-note-list" aria-hidden="true"></i><span>내 신청</span><span id="request-count" class="count-chip d-none" data-count="mine">0</span></button>
+        <button class="btn seg-tab" type="button" role="tab" data-student-tab="wish" aria-selected="false"><i class="bi bi-bookmark-heart" aria-hidden="true"></i><span>Wish List</span><span id="wish-count" class="count-chip d-none" data-count="wish">0</span></button>
+      </nav>
+
+      <section class="student-panel" data-student-panel="chart" aria-labelledby="community-heading">
+        <div class="d-flex align-items-end justify-content-between gap-2 mb-2">
           <div>
-            <h2 class="h5 fw-bold mb-1">Wish List</h2>
-            <p class="small text-secondary mb-0">나중에 신청할 곡을 저장합니다. 신청으로 전환하면 Wish List에서는 제거됩니다.</p>
+            <h2 id="community-heading" class="h4 fw-bold mb-1">우리 반 인기 신청곡</h2>
+            <p class="small text-secondary mb-0">신청한 사람 수가 많은 순서예요. 이름은 보이지 않아요. 듣고 싶으면 <i class="bi bi-heart text-danger" aria-hidden="true"></i> 를 눌러 함께 신청해요.</p>
           </div>
-          <button id="wish-refresh-button" class="btn btn-sm btn-outline-light" type="button">새로고침</button>
+          <button id="community-refresh-button" class="btn btn-sm btn-ghost icon-btn flex-shrink-0" type="button" title="새로고침" aria-label="인기 신청곡 새로고침"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
         </div>
-        <div id="wish-list" class="request-list" aria-live="polite"></div>
+        <div id="community-list" class="track-list" aria-live="polite"></div>
       </section>
 
-      <section class="student-card rounded-4 p-4 mb-4 shadow-lg">
-        <div class="d-flex justify-content-between align-items-center mb-3">
+      <section class="student-panel" data-student-panel="mine" aria-labelledby="my-requests-heading" hidden>
+        <div class="d-flex align-items-end justify-content-between gap-2 mb-2">
           <div>
-            <h2 class="h5 fw-bold mb-1">현재 신청곡 현황</h2>
-            <p class="small text-secondary mb-0">학생 개인정보 없이 곡별 상태와 신청 인원만 표시합니다.</p>
+            <h2 id="my-requests-heading" class="h4 fw-bold mb-1">내 신청</h2>
+            <p class="small text-secondary mb-0">내가 신청한 곡이 어디까지 처리됐는지 볼 수 있어요.</p>
           </div>
-          <button id="community-refresh-button" class="btn btn-sm btn-outline-light" type="button">새로고침</button>
+          <button id="refresh-button" class="btn btn-sm btn-ghost icon-btn flex-shrink-0" type="button" title="새로고침" aria-label="내 신청 새로고침"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
         </div>
-        <div id="community-list" class="request-list" aria-live="polite"></div>
+        <div id="request-list" class="card-stack" aria-live="polite"></div>
       </section>
 
-      <section class="student-card rounded-4 p-4 shadow-lg">
-        <div class="d-flex justify-content-between align-items-center mb-3">
-          <h2 class="h5 fw-bold mb-0">신청 내역</h2>
-          <button id="refresh-button" class="btn btn-sm btn-outline-light" type="button">새로고침</button>
+      <section class="student-panel" data-student-panel="wish" aria-labelledby="wish-heading" hidden>
+        <div class="d-flex align-items-end justify-content-between gap-2 mb-2">
+          <div>
+            <h2 id="wish-heading" class="h4 fw-bold mb-1">Wish List</h2>
+            <p class="small text-secondary mb-0">나중에 신청할 곡이에요. 신청하면 Wish List에서는 빠져요.</p>
+          </div>
+          <button id="wish-refresh-button" class="btn btn-sm btn-ghost icon-btn flex-shrink-0" type="button" title="새로고침" aria-label="Wish List 새로고침"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
         </div>
-        <div id="request-list" class="request-list" aria-live="polite"></div>
+        <div id="wish-list" class="track-list" aria-live="polite"></div>
       </section>
     </main>
-    <script src="{{ url_for('static', path='/student.js') }}?v=20261209-4" defer></script>
+
+    <!-- 지금 교실에서 나오는 곡 (보기만) -->
+    <aside id="mini-player" class="mini-player d-none" aria-label="지금 교실에서 재생 중인 곡">
+      <span class="cover cover-sm" data-cover="current" aria-hidden="true"></span>
+      <div class="min-w-0 flex-grow-1">
+        <p class="mini-label"><span class="eq" aria-hidden="true"><span></span><span></span><span></span><span></span></span><span data-bind="state">지금 교실에서</span></p>
+        <p class="track-title" data-bind="track-title"></p>
+        <p class="track-sub" data-bind="track-artist"></p>
+      </div>
+      <div class="progress mini-progress" role="progressbar" aria-label="곡 재생 진행률">
+        <div class="progress-bar" data-bind="progress" style="width: 0%"></div>
+      </div>
+    </aside>
+
+    <nav class="bottom-tabbar" aria-label="목록 고르기">
+      <button class="is-active" type="button" data-student-tab="chart"><i class="bi bi-fire" aria-hidden="true"></i>인기 신청곡</button>
+      <button type="button" data-student-tab="mine"><i class="bi bi-music-note-list" aria-hidden="true"></i><span>내 신청 <span class="count-chip d-none" data-count="mine">0</span></span></button>
+      <button type="button" data-student-tab="wish"><i class="bi bi-bookmark-heart" aria-hidden="true"></i><span>Wish List <span class="count-chip d-none" data-count="wish">0</span></span></button>
+    </nav>
+
+    <script src="{{ url_for('static', path='/ui.js') }}?v=20261215-2" defer></script>
+    <script src="{{ url_for('static', path='/student.js') }}?v=20261215-2" defer></script>
   </body>
 </html>
