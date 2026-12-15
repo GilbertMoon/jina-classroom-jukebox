@@ -28,3 +28,6 @@ media/
 *.dump
 *.sql
 *.db
+
+# Docker Compose (scripts/jukebox.sh가 자동 생성)
+compose.override.yaml

@@ -4,6 +4,48 @@
 
 현재 단계는 **STEP 10: Ubuntu MPD 실제 재생 연결**입니다. 개발 환경에서는 모의 플레이어를 유지하고 강의실 서버에서 MPD를 선택할 수 있습니다.
 
+## 우분투에서 바로 실행하기 (Docker)
+
+웹 서버·PostgreSQL·MPD(스피커 출력)를 컨테이너로 한 번에 실행합니다.
+Ubuntu 22.04 이상(데스크톱·서버·WSL)에서 저장소 최상위 폴더 기준으로 실행합니다.
+
+```bash
+# 1) 처음 한 번: Docker 설치 (설치 후 로그아웃 → 다시 로그인)
+./scripts/jukebox.sh install-docker
+
+# 2) 실행: .env 자동 생성, 스피커 연결 방식 자동 감지, 빌드·실행, 접속 안내 출력
+./scripts/jukebox.sh start
+```
+
+실행이 끝나면 접속 주소와 관리자 계정이 화면에 표시됩니다.
+
+| 명령 | 하는 일 |
+|---|---|
+| `./scripts/jukebox.sh start` | 설정 생성 + 빌드 + 실행 + 접속 안내 |
+| `./scripts/jukebox.sh stop` | 중지 (데이터는 유지) |
+| `./scripts/jukebox.sh status` | 컨테이너 상태 |
+| `./scripts/jukebox.sh logs app` | 웹 서버 로그 (`mpd`, `postgres`도 가능) |
+| `./scripts/jukebox.sh admin-password` | 관리자 비밀번호 변경 |
+| `./scripts/jukebox.sh info` | 접속 주소·계정 안내 다시 보기 |
+| `./scripts/jukebox.sh update` | 최신 코드 받아서 다시 빌드 |
+
+스피커 연결은 자동으로 고릅니다: WSL(WSLg) → PulseAudio/PipeWire(우분투 데스크톱) →
+ALSA 사운드카드(우분투 서버) 순서이고, 장치가 없으면 소리 없이 실행합니다.
+직접 정하려면 `.env`에 `MPD_AUDIO_OUTPUT=pulse`, `alsa`, `null` 중 하나를 적습니다.
+음원 파일은 저장소의 `media/` 폴더에, DB는 Docker 볼륨에 보관됩니다.
+
+### 관리자 페이지 접속
+
+- 이 컴퓨터에서: <http://localhost:8000/admin>
+- 교실의 다른 기기(학생 휴대폰 등)에서: `http://<이 컴퓨터 IP>:8000/login`
+  (IP는 `start`/`info` 출력에 표시됩니다. 방화벽을 쓰면 `sudo ufw allow 8000/tcp`)
+- 관리자 아이디: `admin@jukebox.local`
+- 관리자 비밀번호: 처음 `start` 때 무작위로 만들어 한 번 보여 주며, `.env`의 `DEMO_ADMIN_PASSWORD`에 저장됩니다.
+  계정은 **처음 만들어질 때의 값**으로 고정되므로, 나중에 `.env`를 고쳐도 바뀌지 않습니다.
+  바꾸려면 `./scripts/jukebox.sh admin-password`를 사용합니다.
+- 학생은 `/register`에서 가입한 뒤 관리자 페이지 **가입 승인** 탭에서 승인하면 로그인할 수 있습니다.
+  테스트용 학생 계정 `student@jukebox.local`의 비밀번호는 `.env`의 `DEMO_STUDENT_PASSWORD`입니다.
+
 ## 지금 구현된 기능
 
 - FastAPI 웹 서버
@@ -118,7 +160,7 @@ python -m pip install -r requirements-dev.txt
 pytest
 ```
 
-`42 passed`가 표시되면 서버, API 문서, 로그인, 신청·음원·플레이리스트·스케줄과 Fake/MPD 재생 API가 정상이라는 뜻입니다.
+`102 passed`가 표시되면 서버, API 문서, 로그인, 신청·음원·플레이리스트·스케줄과 Fake/MPD 재생 API가 정상이라는 뜻입니다.
 
 ### 4. 개발 서버 실행하기
 

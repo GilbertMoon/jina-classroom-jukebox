@@ -1,0 +1,61 @@
+# AX2 Classroom Jukebox 전체 실행 구성
+#   직접 실행보다 ./scripts/jukebox.sh start 를 권장합니다.
+#   (.env 생성, 스피커 연결 방식 감지(compose.override.yaml), 계정 안내까지 처리)
+services:
+  postgres:
+    image: postgres:18.6
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jukebox}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-jukebox}
+    ports:
+      # 로컬 개발(uvicorn 직접 실행)용. 외부에는 열지 않습니다.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-jukebox} -d ${POSTGRES_DB:-jukebox}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mpd:
+    build: ./deploy/mpd
+    restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    environment:
+      MPD_AUDIO_OUTPUT: ${MPD_AUDIO_OUTPUT:-alsa}
+      MPD_PASSWORD: ${MPD_PASSWORD:-}
+      ALSA_DEVICE: ${ALSA_DEVICE:-default}
+    volumes:
+      - ./media:/srv/jukebox/media:ro
+      - mpd_data:/var/lib/mpd
+    # MPD 포트는 컨테이너 네트워크 안에서만 사용합니다 (외부 공개 안 함).
+
+  app:
+    build: .
+    restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-jukebox}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-jukebox}
+      MEDIA_ROOT: /srv/jukebox/media
+      MPD_MUSIC_ROOT: /srv/jukebox/media
+      PLAYER_BACKEND: mpd
+      MPD_HOST: mpd
+      MPD_PORT: "6600"
+    ports:
+      # 교실의 학생 기기에서 접속할 수 있도록 기본으로 모든 네트워크에 엽니다.
+      - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-8000}:8000"
+    volumes:
+      - ./media:/srv/jukebox/media
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mpd:
+        condition: service_started
+
+volumes:
+  postgres_data:
+  mpd_data:

@@ -54,6 +54,17 @@ async def lifespan(app: FastAPI):
         stop_schedule_service()
 
 
+def session_https_only() -> bool:
+    """Send the session cookie only over HTTPS unless explicitly disabled.
+
+    SESSION_HTTPS_ONLY=false lets a classroom LAN deployment over plain HTTP log in.
+    """
+    configured = os.getenv("SESSION_HTTPS_ONLY", "").strip().lower()
+    if configured in {"true", "false"}:
+        return configured == "true"
+    return os.getenv("APP_ENV") == "production"
+
+
 app = FastAPI(
     title="AX2 Classroom Jukebox",
     description="AX2 classroom jukebox API",
@@ -66,7 +77,7 @@ app.add_middleware(
     session_cookie="jukebox_session",
     max_age=60 * 60 * 8,
     same_site="lax",
-    https_only=os.getenv("APP_ENV") == "production",
+    https_only=session_https_only(),
 )
 app.include_router(auth_router)
 app.include_router(health_router)
