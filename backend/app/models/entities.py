@@ -33,6 +33,12 @@ class UserRole(StrEnum):
     ADMIN = "ADMIN"
 
 
+class RegistrationStatus(StrEnum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
 class RequestStatus(StrEnum):
     PENDING = "PENDING"
     APPROVED = "APPROVED"
@@ -59,6 +65,11 @@ class User(Base):
         Enum(UserRole, native_enum=False, length=20), default=UserRole.STUDENT
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    registration_status: Mapped[RegistrationStatus] = mapped_column(
+        Enum(RegistrationStatus, native_enum=False, length=20),
+        default=RegistrationStatus.APPROVED,
+    )
+    rejection_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )

@@ -309,17 +309,42 @@ function renderPendingUsers(users) {
     card.className = "track-card";
     const row = makeRow();
     const approve = makeButton("btn btn-sm btn-success", "check-lg", "가입 승인");
+    const reject = makeButton("btn btn-sm btn-outline-danger", "x-lg", "가입 반려");
+    const setBusy = (busy) => {
+      approve.disabled = busy;
+      reject.disabled = busy;
+    };
     approve.addEventListener("click", async () => {
-      approve.disabled = true;
+      setBusy(true);
       try {
-        await request(`/api/users/${user.id}/approve`, { method: "POST" });
+        await request("/api/users/" + user.id + "/approve", { method: "POST" });
         await loadPendingUsers();
       } catch (error) {
         showError(error);
-        approve.disabled = false;
+        setBusy(false);
       }
     });
-    row.append(makeAvatar(user.name), makeTrackMain(user.name, user.email), approve);
+    reject.addEventListener("click", async () => {
+      const reason = window.prompt("반려 사유를 입력해 주세요.");
+      if (reason === null) return;
+      const normalizedReason = reason.trim();
+      if (!normalizedReason) {
+        showError(new Error("반려 사유를 입력해 주세요."));
+        return;
+      }
+      setBusy(true);
+      try {
+        await request("/api/users/" + user.id + "/reject", {
+          method: "POST",
+          body: JSON.stringify({ reason: normalizedReason }),
+        });
+        await loadPendingUsers();
+      } catch (error) {
+        showError(error);
+        setBusy(false);
+      }
+    });
+    row.append(makeAvatar(user.name), makeTrackMain(user.name, user.email), approve, reject);
     card.append(row);
     return card;
   }));
