@@ -12,7 +12,7 @@
       integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB"
       crossorigin="anonymous"
     >
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261106-1" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261216-1" rel="stylesheet">
   </head>
   <body>
     <main class="container py-4 py-lg-5">
@@ -32,6 +32,7 @@
       <nav id="admin-menu" class="dashboard-nav mb-4" aria-label="관리자 메뉴">
         <a class="is-active" href="#playback-control" aria-current="page">재생 현황</a>
         <a href="#review-heading">신청곡 승인</a>
+        <a href="#registration-heading">학생 가입 승인</a>
         <a href="#playlist-heading">플레이리스트</a>
         <a href="#schedule-heading">자동 스케줄</a>
       </nav>
@@ -118,6 +119,18 @@
         </div>
         <p class="small text-secondary">승인은 음원 확보 대기로 이동합니다. 실제 음원은 이용 권한을 확인한 뒤 별도로 등록해야 합니다.</p>
         <div id="review-list" class="request-list" aria-live="polite"></div>
+      </section>
+
+      <section class="info-card rounded-4 p-4 mt-4" aria-labelledby="registration-heading">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+          <div>
+            <p class="card-label mb-1">STUDENT REGISTRATION</p>
+            <h2 id="registration-heading" class="h4 fw-bold mb-0">학생 가입 승인</h2>
+          </div>
+          <button id="registration-refresh-button" class="btn btn-sm btn-outline-light" type="button">새로고침</button>
+        </div>
+        <p class="small text-secondary">가입 신청을 검토해 승인하거나 반려합니다. 승인된 학생만 로그인할 수 있습니다.</p>
+        <div id="registration-list" class="request-list" aria-live="polite"></div>
       </section>
 
       <section class="info-card rounded-4 p-4 mt-4" aria-labelledby="playlist-heading">
@@ -217,6 +230,6 @@
       </section>
     </main>
 
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261106-1" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261216-1" defer></script>
   </body>
 </html>

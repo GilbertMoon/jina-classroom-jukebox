@@ -12,6 +12,7 @@ from backend.app.api.auth import router as auth_router
 from backend.app.api.health import router as health_router
 from backend.app.api.media import router as media_router
 from backend.app.api.player import router as player_router
+from backend.app.api.registrations import router as registrations_router
 from backend.app.api.playlists import router as playlists_router
 from backend.app.api.song_requests import router as song_requests_router
 from backend.app.api.schedules import router as schedules_router
@@ -54,6 +55,7 @@ app.include_router(auth_router)
 app.include_router(health_router)
 app.include_router(media_router)
 app.include_router(player_router)
+app.include_router(registrations_router)
 app.include_router(playlists_router)
 app.include_router(song_requests_router)
 app.include_router(schedules_router)
@@ -90,6 +92,11 @@ async def admin_dashboard(
 @app.get("/login", response_class=HTMLResponse, tags=["authentication"])
 async def login_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "login.html")
+
+
+@app.get("/register", response_class=HTMLResponse, tags=["authentication"])
+async def registration_page(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(request, "register.html")
 
 
 @app.get("/student", response_class=HTMLResponse, tags=["student"])

@@ -10,7 +10,7 @@
       integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB"
       crossorigin="anonymous"
     >
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261105-3" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261216-1" rel="stylesheet">
   </head>
   <body>
     <main class="login-shell container py-5">
@@ -30,8 +30,9 @@
           </div>
           <button id="login-button" class="btn btn-primary btn-lg w-100" type="submit">로그인</button>
         </form>
+        <p class="small text-secondary mt-4 mb-0">처음 사용하시나요? <a href="/register">학생 회원가입 신청</a></p>
       </section>
     </main>
-    <script src="{{ url_for('static', path='/login.js') }}" defer></script>
+    <script src="{{ url_for('static', path='/login.js') }}?v=20261216-1" defer></script>
   </body>
 </html>

@@ -19,6 +19,7 @@
 - 반복 실행 가능한 개발용 예시 데이터
 - 서명된 쿠키 세션을 사용하는 로그인·로그아웃
 - 학생(`student`)과 관리자(`admin`) 역할 구분
+- 학생 회원가입 신청과 관리자 승인·반려, 승인 전 로그인 차단
 - 관리자 제어 요청의 CSRF 방어와 감사 로그
 - 학생용 신청곡 화면: `GET /student`
 - YouTube 주소 검증·정규화와 중복 신청 차단
@@ -52,7 +53,8 @@ jina-classroom-jukebox/
 ├── .github/workflows/test.yml  # GitHub에서 자동으로 테스트하는 설정
 ├── backend/
 │   ├── app/main.py             # FastAPI 서버가 시작되는 파일
-│   ├── app/api/auth.py         # 로그인·로그아웃 API
+│   ├── app/api/auth.py         # 회원가입·로그인·로그아웃 API
+│   ├── app/api/registrations.py # 학생 가입 승인·반려 API
 │   ├── app/security.py         # 비밀번호 해시와 CSRF 토큰
 │   ├── app/api/player.py       # 플레이어 제어 API
 │   ├── app/api/song_requests.py # 신청곡 등록·조회 API
@@ -65,7 +67,7 @@ jina-classroom-jukebox/
 │   ├── app/services/player.py  # 메모리에서 동작하는 FakePlayer
 │   ├── app/services/scheduler.py # 현재 시간 검사와 자동 재생 실행
 │   ├── app/services/mpd_player.py # Ubuntu MPD 연결 어댑터
-│   ├── app/templates/          # 관리자 HTML 화면
+│   ├── app/templates/          # 로그인·가입·관리자 HTML 화면
 │   ├── app/static/             # 화면 CSS와 JavaScript
 │   └── tests/test_main.py      # 서버와 플레이어를 확인하는 자동 테스트
 ├── migrations/                 # 데이터베이스 구조 변경 이력
@@ -199,6 +201,14 @@ python -m scripts.seed_demo
 - 학생: `student@jukebox.local`
 
 비밀번호 원문은 데이터베이스에 저장하지 않습니다. Argon2로 만든 해시만 저장하므로, 데이터베이스를 보더라도 원래 비밀번호가 그대로 노출되지 않습니다.
+
+## 학생 가입 승인 흐름
+
+1. 로그인 화면의 학생 회원가입 신청에서 이름, 이메일과 비밀번호를 제출합니다.
+2. 새 계정은 `STUDENT` 역할과 `PENDING` 상태로 저장되며 승인 전에는 로그인할 수 없습니다.
+3. 관리자는 관리자 화면의 학생 가입 승인함에서 신청을 확인하고 승인하거나 반려합니다.
+4. 승인된 학생만 로그인할 수 있습니다. 신청자는 승인 전 로그인 시 대기 상태를 안내받습니다.
+5. 승인·반려 결과는 관리자 감사 로그에 기록됩니다.
 
 ## STEP 04가 동작하는 순서
 

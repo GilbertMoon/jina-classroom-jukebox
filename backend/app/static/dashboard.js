@@ -22,6 +22,8 @@ const elements = {
   logoutButton: document.querySelector("#logout-button"),
   reviewList: document.querySelector("#review-list"),
   reviewRefreshButton: document.querySelector("#review-refresh-button"),
+  registrationList: document.querySelector("#registration-list"),
+  registrationRefreshButton: document.querySelector("#registration-refresh-button"),
   playlistCreateForm: document.querySelector("#playlist-create-form"),
   playlistName: document.querySelector("#playlist-name"),
   playlistDescription: document.querySelector("#playlist-description"),
@@ -226,6 +228,60 @@ function createMediaUploadForm(item) {
 async function loadReviewList() {
   try {
     renderReviewList(await request("/api/requests"));
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function renderRegistrationList(items) {
+  if (!items.length) {
+    elements.registrationList.innerHTML = '<p class="text-secondary mb-0">승인 대기 중인 가입 신청이 없습니다.</p>';
+    return;
+  }
+
+  elements.registrationList.replaceChildren(...items.map((item) => {
+    const article = document.createElement("article");
+    article.className = "request-item border rounded-3 p-3";
+    article.append(
+      makeText("h3", "h6 fw-bold mb-1", item.name),
+      makeText("p", "small text-secondary mb-1", item.email),
+      makeText("p", "small text-secondary mb-0", `신청일: ${new Date(item.created_at).toLocaleString("ko-KR")}`),
+    );
+
+    const controls = document.createElement("div");
+    controls.className = "d-flex flex-wrap gap-2 mt-3";
+    const approve = makeText("button", "btn btn-sm btn-success", "승인");
+    approve.type = "button";
+    approve.addEventListener("click", () => reviewRegistration(item.id, "APPROVE"));
+    const reject = makeText("button", "btn btn-sm btn-outline-danger", "반려");
+    reject.type = "button";
+    reject.addEventListener("click", () => {
+      const reason = window.prompt("반려 사유를 입력해 주세요.");
+      if (reason !== null && reason.trim()) {
+        reviewRegistration(item.id, "REJECT", reason.trim());
+      }
+    });
+    controls.append(approve, reject);
+    article.append(controls);
+    return article;
+  }));
+}
+
+async function loadRegistrationList() {
+  try {
+    renderRegistrationList(await request("/api/admin/registrations/pending"));
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function reviewRegistration(registrationId, decision, rejectReason = null) {
+  try {
+    await request(`/api/admin/registrations/${registrationId}/review`, {
+      method: "POST",
+      body: JSON.stringify({ decision, reject_reason: rejectReason }),
+    });
+    await loadRegistrationList();
   } catch (error) {
     showError(error);
   }
@@ -556,6 +612,7 @@ elements.logoutButton.addEventListener("click", async () => {
 });
 
 elements.reviewRefreshButton.addEventListener("click", loadReviewList);
+elements.registrationRefreshButton.addEventListener("click", loadRegistrationList);
 
 async function refreshPlayer() {
   elements.playerRefreshButton.disabled = true;
@@ -574,5 +631,6 @@ elements.playerRefreshButton.addEventListener("click", refreshPlayer);
 refreshPlayer();
 window.setInterval(refreshPlayer, 5000);
 loadReviewList();
+loadRegistrationList();
 loadPlaylistBuilder();
 loadSchedules();
