@@ -1,6 +1,6 @@
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -22,6 +22,7 @@ from backend.app.models import (
     PlaylistItem,
     Track as TrackModel,
 )
+from backend.app.models.entities import MediaStatus
 from backend.app.services.emergency import (
     is_emergency_stopped, playback_lock, set_emergency_stopped,
 )
@@ -68,6 +69,32 @@ def load_playlist_tracks(playlist: Playlist) -> None:
         )
         for item in ordered_items
     )
+
+
+def ready_player_tracks(db: Session) -> list[PlayerTrack]:
+    tracks = db.scalars(
+        select(TrackModel)
+        .where(
+            TrackModel.media_status == MediaStatus.READY,
+            TrackModel.media_path.is_not(None),
+        )
+        .order_by(TrackModel.title, TrackModel.id)
+    ).all()
+    if not tracks:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="재생 준비가 완료된 음원이 없습니다.",
+        )
+    return [
+        PlayerTrack(
+            id=str(track.id),
+            title=track.title,
+            artist=track.artist_or_channel or "가수 미입력",
+            duration_seconds=track.duration_seconds or 0,
+            media_path=track.media_path,
+        )
+        for track in tracks
+    ]
 
 
 def enrich_player_status(state: dict[str, Any], db: Session) -> dict[str, Any]:
@@ -117,6 +144,59 @@ class MuteRequest(BaseModel):
 
 class EmergencyRequest(BaseModel):
     enabled: bool
+
+
+class PlaybackOptionsRequest(BaseModel):
+    shuffle: bool
+    repeat_mode: Literal["off", "all", "one"]
+
+
+@router.post("/play-all")
+def play_all_tracks(user: AdminUserWithCsrf, db: DatabaseSession):
+    with playback_lock:
+        if is_emergency_stopped(db):
+            raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
+        tracks = ready_player_tracks(db)
+        run_player_command(player.load_playlist, tracks)
+        result = enrich_player_status(run_player_command(player.play), db)
+    db.add(
+        ControlAuditLog(
+            admin_id=user.id,
+            action="player.play_all",
+            payload={"track_count": len(tracks)},
+        )
+    )
+    db.commit()
+    return result
+
+
+@router.put("/options")
+def update_playback_options(
+    request: PlaybackOptionsRequest,
+    user: AdminUserWithCsrf,
+    db: DatabaseSession,
+):
+    with playback_lock:
+        result = enrich_player_status(
+            run_player_command(
+                player.set_playback_options,
+                request.shuffle,
+                request.repeat_mode,
+            ),
+            db,
+        )
+    db.add(
+        ControlAuditLog(
+            admin_id=user.id,
+            action="player.options",
+            payload={
+                "shuffle": request.shuffle,
+                "repeat_mode": request.repeat_mode,
+            },
+        )
+    )
+    db.commit()
+    return result
 
 
 @router.get("/operations")
@@ -227,6 +307,8 @@ def control_player(
                 )
                 if active_playlist is not None and active_playlist.items:
                     run_player_command(load_playlist_tracks, active_playlist)
+                else:
+                    run_player_command(player.load_playlist, ready_player_tracks(db))
         result = enrich_player_status(run_player_command(actions[request.action]), db)
     db.add(
         ControlAuditLog(

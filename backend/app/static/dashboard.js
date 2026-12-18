@@ -71,6 +71,10 @@ const elements = {
   scheduleList: document.querySelector("#schedule-list"),
   scheduleRefreshButton: document.querySelector("#schedule-refresh-button"),
   playerRefreshButton: document.querySelector("#player-refresh-button"),
+  playAllButton: document.querySelector("#play-all-button"),
+  shuffleToggle: document.querySelector("#shuffle-toggle"),
+  repeatMode: document.querySelector("#repeat-mode"),
+  playbackModeSummary: document.querySelector("#playback-mode-summary"),
 };
 
 let reviewItems = [];
@@ -152,6 +156,16 @@ function renderVolumeFill() {
   elements.volume.style.setProperty("--fill", `${elements.volume.value}%`);
 }
 
+const repeatModeLabels = { off: "반복 끔", all: "전체 반복", one: "한 곡 반복" };
+
+function renderPlaybackOptions(state) {
+  const repeatMode = Object.prototype.hasOwnProperty.call(repeatModeLabels, state.repeat_mode) ? state.repeat_mode : "off";
+  elements.shuffleToggle.checked = Boolean(state.shuffle);
+  elements.repeatMode.value = repeatMode;
+  const queueLength = Number.isFinite(state.queue_length) ? ` · 대기 ${state.queue_length}곡` : "";
+  elements.playbackModeSummary.textContent = `${state.shuffle ? "랜덤 셔플" : "순차 재생"} · ${repeatModeLabels[repeatMode]}${queueLength}`;
+}
+
 function render(state) {
   lastPlayerState = {
     ...state,
@@ -183,6 +197,7 @@ function render(state) {
   elements.nextArtist.textContent = state.next_track.artist;
   document.querySelectorAll('[data-cover="next"]').forEach((cover) => paintCoverOnce(cover, state.next_track));
   renderProgress(state.progress_seconds, current.duration_seconds);
+  renderPlaybackOptions(state);
 
   elements.volume.value = state.volume;
   renderVolumeFill();
@@ -747,6 +762,10 @@ function selectPlaylist(playlistId) {
 
 function renderPlaylistCards() {
   const cards = playlists.map((playlist) => {
+    const displayedTracks = playlist.id === selectedPlaylistId
+      ? editingTrackIds.map((id) => readyTracks.find((track) => track.id === id) || playlist.items.find((track) => track.id === id)).filter(Boolean)
+      : playlist.items;
+    const displayedDuration = displayedTracks.reduce((total, track) => total + (track.duration_seconds || 0), 0);
     const card = document.createElement("div");
     card.className = `album-card${playlist.id === selectedPlaylistId ? " is-selected" : ""}`;
     card.tabIndex = 0;
@@ -756,10 +775,10 @@ function renderPlaylistCards() {
 
     const art = document.createElement("div");
     art.className = "album-art-wrap";
-    art.append(makeCollage(playlist.items, playlist.name));
+    art.append(makeCollage(displayedTracks, playlist.name));
     if (playlist.is_active) art.append(makeText("span", "album-badge", "기본"));
     const play = makeButton("btn play-btn is-accent album-play", "play-fill", "", `${playlist.name} 지금 재생`);
-    play.disabled = !playlist.items.length;
+    play.disabled = !displayedTracks.length;
     play.addEventListener("click", (event) => {
       event.stopPropagation();
       if (selectedPlaylistId !== playlist.id) selectPlaylist(playlist.id);
@@ -770,7 +789,7 @@ function renderPlaylistCards() {
     card.append(
       art,
       makeText("p", "album-name", playlist.name),
-      makeText("p", "album-meta", `${playlist.items.length}곡 · ${formatTime(playlist.total_duration_seconds || 0)}`),
+      makeText("p", "album-meta", `${displayedTracks.length}곡 · ${formatTime(displayedDuration)}`),
     );
     card.addEventListener("click", () => selectPlaylist(playlist.id));
     card.addEventListener("keydown", (event) => {
@@ -846,6 +865,7 @@ function renderPlaylistQueue() {
     }));
   }
   renderReadyTracks();
+  renderPlaylistCards();
   updatePlaylistActionState();
 }
 
@@ -1405,6 +1425,45 @@ document.querySelectorAll("[data-action]").forEach((button) => {
       button.disabled = false;
     }
   });
+});
+
+async function updatePlaybackOptions() {
+  const previousState = lastPlayerState ? { ...lastPlayerState } : null;
+  elements.shuffleToggle.disabled = true;
+  elements.repeatMode.disabled = true;
+  try {
+    const state = await request("/api/player/options", {
+      method: "PUT",
+      body: JSON.stringify({
+        shuffle: elements.shuffleToggle.checked,
+        repeat_mode: elements.repeatMode.value,
+      }),
+    });
+    render(state);
+    showNotice(`${state.shuffle ? "랜덤 셔플" : "순차 재생"} · ${repeatModeLabels[state.repeat_mode]}을(를) 적용했습니다.`);
+  } catch (error) {
+    if (previousState) render(previousState);
+    showError(error);
+  } finally {
+    elements.shuffleToggle.disabled = false;
+    elements.repeatMode.disabled = false;
+  }
+}
+
+elements.shuffleToggle.addEventListener("change", updatePlaybackOptions);
+elements.repeatMode.addEventListener("change", updatePlaybackOptions);
+
+elements.playAllButton.addEventListener("click", async () => {
+  elements.playAllButton.disabled = true;
+  try {
+    const state = await request("/api/player/play-all", { method: "POST" });
+    render(state);
+    showNotice(`재생 준비된 곡 ${state.queue_length ?? readyTracks.length}곡을 재생합니다.`);
+  } catch (error) {
+    showError(error);
+  } finally {
+    elements.playAllButton.disabled = false;
+  }
 });
 
 elements.volume.addEventListener("input", renderVolumeFill);

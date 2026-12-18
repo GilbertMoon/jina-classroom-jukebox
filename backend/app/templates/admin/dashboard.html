@@ -83,6 +83,23 @@
             </div>
           </section>
 
+          <section class="panel d-flex flex-wrap align-items-center gap-3 mb-4" aria-label="전체 재생 및 재생 모드">
+            <button id="play-all-button" class="btn btn-primary" type="button"><i class="bi bi-play-fill" aria-hidden="true"></i><span>전체 재생</span></button>
+            <div class="form-check form-switch mb-0">
+              <input id="shuffle-toggle" class="form-check-input" type="checkbox" role="switch" aria-label="랜덤 셔플">
+              <label class="form-check-label" for="shuffle-toggle">랜덤 셔플</label>
+            </div>
+            <div class="d-flex align-items-center gap-2">
+              <label for="repeat-mode" class="small text-secondary mb-0">반복</label>
+              <select id="repeat-mode" class="form-select form-select-sm w-auto">
+                <option value="off">반복 끔</option>
+                <option value="all">전체 반복</option>
+                <option value="one">한 곡 반복</option>
+              </select>
+            </div>
+            <span id="playback-mode-summary" class="small text-secondary ms-auto" aria-live="polite">재생 설정 확인 중…</span>
+          </section>
+
           <div class="row g-3">
             <div class="col-lg-6">
               <h3 class="section-title">다음 곡</h3>
@@ -158,7 +175,7 @@
                   <p id="playlist-hero-desc" class="text-secondary small mb-1"></p>
                   <span id="playlist-duration"></span>
                   <div class="playlist-actions">
-                    <button id="playlist-play-button" class="btn play-btn is-accent play-btn-lg" type="button" title="지금 재생" aria-label="지금 재생"><i class="bi bi-play-fill" aria-hidden="true"></i></button>
+                    <button id="playlist-play-button" class="btn play-btn is-accent play-btn-lg" type="button" title="변경 내용을 저장하고 지금 재생" aria-label="변경 내용을 저장하고 지금 재생"><i class="bi bi-play-fill" aria-hidden="true"></i></button>
                     <button id="playlist-save-button" class="btn btn-primary" type="button"><i class="bi bi-check2" aria-hidden="true"></i><span>순서 저장</span></button>
                     <button id="playlist-activate-button" class="btn btn-outline-success" type="button"><i class="bi bi-pin-angle" aria-hidden="true"></i><span>기본 목록으로 지정</span></button>
                     <button id="playlist-edit-button" class="btn btn-ghost icon-btn" type="button" title="이름·설명 수정" aria-label="이름·설명 수정"><i class="bi bi-pencil" aria-hidden="true"></i></button>
@@ -389,6 +406,6 @@
     </footer>
 
     <script src="{{ url_for('static', path='/ui.js') }}?v=20261215-2" defer></script>
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261216-1" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261218-playback-1" defer></script>
   </body>
 </html>

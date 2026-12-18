@@ -108,7 +108,9 @@ class MpdPlayer:
             current = client.currentsong()
             playlist = client.playlistinfo()
         position = self._integer(status.get("song"), default=0)
-        next_song = playlist[position + 1] if position + 1 < len(playlist) else {}
+        next_position = self._integer(status.get("nextsong"), default=position + 1)
+        next_song = playlist[next_position] if 0 <= next_position < len(playlist) else {}
+        repeat_mode = self._repeat_mode(status)
         with self._state_lock:
             muted = self._muted
             current_track = self._track_info(current, status)
@@ -122,6 +124,9 @@ class MpdPlayer:
             "muted": muted,
             "connection": "mpd",
             "backend": "mpd",
+            "shuffle": status.get("random") == "1",
+            "repeat_mode": repeat_mode,
+            "queue_length": self._integer(status.get("playlistlength"), default=len(playlist)),
             "connected": True,
         }
 
@@ -131,6 +136,15 @@ class MpdPlayer:
             if volume > self.settings.max_volume:
                 client.setvol(self.settings.max_volume)
             client.play()
+        return self.status()
+
+    def set_playback_options(self, shuffle: bool, repeat_mode: str) -> dict[str, Any]:
+        if repeat_mode not in {"off", "all", "one"}:
+            raise PlayerConfigurationError("Unsupported repeat mode.")
+        with self._client() as client:
+            client.random(1 if shuffle else 0)
+            client.single(1 if repeat_mode == "one" else 0)
+            client.repeat(1 if repeat_mode in {"all", "one"} else 0)
         return self.status()
 
     def pause(self) -> dict[str, Any]:
@@ -180,7 +194,7 @@ class MpdPlayer:
             raise PlayerConfigurationError("A playlist track has no local media path.")
         root = self.settings.music_root.resolve()
         path = Path(media_path)
-        if not path.is_absolute() and path.name == media_path:
+        if not path.is_absolute():
             path = root / path
         path = path.resolve()
         try:
@@ -203,6 +217,16 @@ class MpdPlayer:
             return int(float(value))
         except (TypeError, ValueError):
             return default
+
+    @staticmethod
+    def _repeat_mode(status: dict[str, Any]) -> str:
+        repeat = status.get("repeat") == "1"
+        single = status.get("single") == "1"
+        if repeat and single:
+            return "one"
+        if repeat:
+            return "all"
+        return "off"
 
     def _track_info(self, song: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
         file_name = song.get("file", "")

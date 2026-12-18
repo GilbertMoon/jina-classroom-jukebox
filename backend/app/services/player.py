@@ -1,6 +1,7 @@
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 import os
+import random
 from typing import Any, Iterable, Protocol
 
 
@@ -35,6 +36,7 @@ class PlayerBackend(Protocol):
     def load_playlist(self, tracks: Iterable[Track]) -> None: ...
     def status(self) -> dict[str, Any]: ...
     def play(self) -> dict[str, Any]: ...
+    def set_playback_options(self, shuffle: bool, repeat_mode: str) -> dict[str, Any]: ...
     def pause(self) -> dict[str, Any]: ...
     def stop(self) -> dict[str, Any]: ...
     def next(self) -> dict[str, Any]: ...
@@ -54,7 +56,10 @@ class FakePlayer:
         self.reset()
 
     def reset(self) -> None:
+        self._source_playlist = self._demo_playlist
         self._playlist = self._demo_playlist
+        self._shuffle = False
+        self._repeat_mode = "off"
         self._state = PlaybackState.STOPPED
         self._current_index = 0
         self._volume = 30
@@ -65,13 +70,36 @@ class FakePlayer:
         loaded_tracks = tuple(tracks)
         if not loaded_tracks:
             raise ValueError("At least one track is required.")
-        self._playlist = loaded_tracks
-        self._current_index = 0
+        self._source_playlist = loaded_tracks
+        self._apply_order()
         self._progress_seconds = 0
+
+    def _apply_order(self, current_track: Track | None = None) -> None:
+        if self._shuffle:
+            remaining = list(self._source_playlist)
+            if current_track in remaining:
+                remaining.remove(current_track)
+            random.shuffle(remaining)
+            self._playlist = ((current_track,) if current_track else ()) + tuple(remaining)
+            self._current_index = 0
+            return
+        self._playlist = self._source_playlist
+        self._current_index = (
+            self._source_playlist.index(current_track)
+            if current_track in self._source_playlist
+            else 0
+        )
 
     def status(self) -> dict[str, Any]:
         current_track = self._playlist[self._current_index]
-        next_track = self._playlist[(self._current_index + 1) % len(self._playlist)]
+        if self._repeat_mode == "one":
+            next_track = current_track
+        elif self._current_index + 1 < len(self._playlist):
+            next_track = self._playlist[self._current_index + 1]
+        elif self._repeat_mode == "all":
+            next_track = self._playlist[0]
+        else:
+            next_track = Track(None, "—", "", 0)
         return {
             "playback_state": self._state,
             "current_track": asdict(current_track),
@@ -81,11 +109,23 @@ class FakePlayer:
             "muted": self._muted,
             "connection": "demo",
             "backend": "fake",
+            "shuffle": self._shuffle,
+            "repeat_mode": self._repeat_mode,
+            "queue_length": len(self._playlist),
             "connected": True,
         }
 
     def play(self) -> dict[str, Any]:
         self._state = PlaybackState.PLAYING
+        return self.status()
+
+    def set_playback_options(self, shuffle: bool, repeat_mode: str) -> dict[str, Any]:
+        if repeat_mode not in {"off", "all", "one"}:
+            raise ValueError("repeat_mode must be off, all, or one.")
+        current_track = self._playlist[self._current_index]
+        self._shuffle = shuffle
+        self._repeat_mode = repeat_mode
+        self._apply_order(current_track)
         return self.status()
 
     def pause(self) -> dict[str, Any]:
@@ -99,7 +139,12 @@ class FakePlayer:
         return self.status()
 
     def next(self) -> dict[str, Any]:
-        self._current_index = (self._current_index + 1) % len(self._playlist)
+        if self._current_index + 1 < len(self._playlist):
+            self._current_index += 1
+        elif self._repeat_mode == "all":
+            self._current_index = 0
+        else:
+            self._state = PlaybackState.STOPPED
         self._progress_seconds = 0
         return self.status()
 
@@ -159,6 +204,9 @@ class PlayerManager:
 
     def play(self) -> dict[str, Any]:
         return self._backend.play()
+
+    def set_playback_options(self, shuffle: bool, repeat_mode: str) -> dict[str, Any]:
+        return self._backend.set_playback_options(shuffle, repeat_mode)
 
     def pause(self) -> dict[str, Any]:
         return self._backend.pause()
