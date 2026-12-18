@@ -14,33 +14,94 @@ branch_labels = None
 depends_on = None
 
 
+def _ensure_check_constraint(table: str, name: str, condition: str) -> None:
+    inspector = sa.inspect(op.get_bind())
+    existing = {
+        constraint.get("name")
+        for constraint in inspector.get_check_constraints(table)
+    }
+    if name not in existing:
+        with op.batch_alter_table(table) as batch_op:
+            batch_op.create_check_constraint(name, condition)
+
+
 def upgrade() -> None:
-    op.add_column(
-        "users",
-        sa.Column(
-            "registration_status",
-            sa.String(length=20),
-            server_default="APPROVED",
-            nullable=False,
-        ),
-    )
-    op.add_column("users", sa.Column("rejection_reason", sa.Text(), nullable=True))
+    inspector = sa.inspect(op.get_bind())
+    user_columns = {column["name"] for column in inspector.get_columns("users")}
+    if "registration_status" not in user_columns:
+        op.add_column(
+            "users",
+            sa.Column(
+                "registration_status",
+                sa.String(length=20),
+                server_default="APPROVED",
+                nullable=False,
+            ),
+        )
+
+    inspector = sa.inspect(op.get_bind())
+    user_columns = {column["name"] for column in inspector.get_columns("users")}
+    if "rejection_reason" not in user_columns:
+        op.add_column("users", sa.Column("rejection_reason", sa.Text(), nullable=True))
+
     op.execute(
         sa.text(
             "UPDATE users "
             "SET registration_status = 'PENDING' "
-            "WHERE role = 'STUDENT' AND is_active = false"
+            "WHERE role = 'STUDENT' "
+            "AND is_active = false "
+            "AND registration_status = 'APPROVED'"
         )
     )
-    op.create_index(
-        "uq_users_email_lower",
-        "users",
-        [sa.text("lower(email)")],
-        unique=True,
+
+    index_names = {
+        index.get("name")
+        for index in sa.inspect(op.get_bind()).get_indexes("users")
+    }
+    if "uq_users_email_lower" not in index_names:
+        op.create_index(
+            "uq_users_email_lower",
+            "users",
+            [sa.text("lower(email)")],
+            unique=True,
+        )
+
+    # Some deployed branches used revision ID 0005 for registration approval.
+    # Their databases therefore skipped main's 0005 domain constraints.
+    _ensure_check_constraint(
+        "tracks",
+        "ck_tracks_duration_seconds_non_negative",
+        "duration_seconds IS NULL OR duration_seconds >= 0",
+    )
+    _ensure_check_constraint(
+        "tracks",
+        "ck_tracks_media_size_bytes_non_negative",
+        "media_size_bytes IS NULL OR media_size_bytes >= 0",
+    )
+    _ensure_check_constraint(
+        "playlist_items",
+        "ck_playlist_items_position_positive",
+        "position >= 1",
+    )
+    _ensure_check_constraint(
+        "schedules",
+        "ck_schedules_volume_range",
+        "volume >= 0 AND volume <= 100",
+    )
+    _ensure_check_constraint(
+        "schedules",
+        "ck_schedules_time_range",
+        "start_time < end_time",
+    )
+    _ensure_check_constraint(
+        "playback_events",
+        "ck_playback_events_time_order",
+        "ended_at IS NULL OR ended_at >= started_at",
     )
 
 
 def downgrade() -> None:
-    op.drop_index("uq_users_email_lower", table_name="users")
-    op.drop_column("users", "rejection_reason")
-    op.drop_column("users", "registration_status")
+    # Retain registration decisions and constraints for deployments that arrived
+    # here from the legacy revision-0005 branch. Older application versions
+    # ignore these additive columns and indexes.
+    pass
