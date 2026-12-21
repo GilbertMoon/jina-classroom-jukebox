@@ -312,7 +312,8 @@ def test_student_registration_requires_admin_approval() -> None:
 
     registered, before, pending, approved, after = run(scenario())
     assert registered.status_code == 201
-    assert before.status_code == 401
+    assert before.status_code == 403
+    assert before.json()["detail"] == "가입 신청이 관리자 승인 대기 중입니다."
     assert pending.status_code == 200
     assert pending.json()[0]["email"] == "new@example.com"
     assert approved.status_code == 200

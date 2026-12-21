@@ -20,7 +20,9 @@ def _ensure_check_constraint(table: str, name: str, condition: str) -> None:
         constraint.get("name")
         for constraint in inspector.get_check_constraints(table)
     }
-    if name not in existing:
+    # 0005 supplied a full name, so Alembic's naming convention added
+    # a second prefix. Legacy databases may have the single prefix.
+    if existing.isdisjoint({name, f"ck_{table}_{name}"}):
         with op.batch_alter_table(table) as batch_op:
             batch_op.create_check_constraint(name, condition)
 
