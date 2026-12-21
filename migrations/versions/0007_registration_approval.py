@@ -23,7 +23,9 @@ def _ensure_check_constraint(table: str, name: str, condition: str) -> None:
     # 0005 supplied a full name, so Alembic's naming convention added
     # a second prefix. Legacy databases may have the single prefix.
     if existing.isdisjoint({name, f"ck_{table}_{name}"}):
-        with op.batch_alter_table(table) as batch_op:
+        with op.batch_alter_table(
+            table, reflect_kwargs={"resolve_fks": False}
+        ) as batch_op:
             batch_op.create_check_constraint(name, condition)
 
 
@@ -56,17 +58,15 @@ def upgrade() -> None:
         )
     )
 
-    index_names = {
-        index.get("name")
-        for index in sa.inspect(op.get_bind()).get_indexes("users")
-    }
-    if "uq_users_email_lower" not in index_names:
-        op.create_index(
-            "uq_users_email_lower",
-            "users",
-            [sa.text("lower(email)")],
-            unique=True,
-        )
+    # SQLite cannot reflect expression indexes. Let the database check the
+    # name, including when a previous downgrade retained this index.
+    op.create_index(
+        "uq_users_email_lower",
+        "users",
+        [sa.text("lower(email)")],
+        unique=True,
+        if_not_exists=True,
+    )
 
     # Some deployed branches used revision ID 0005 for registration approval.
     # Their databases therefore skipped main's 0005 domain constraints.

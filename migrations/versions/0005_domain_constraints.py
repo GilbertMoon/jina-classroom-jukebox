@@ -24,12 +24,16 @@ def upgrade() -> None:
             "media_size_bytes IS NULL OR media_size_bytes >= 0",
         )
 
-    with op.batch_alter_table("playlist_items") as batch_op:
+    with op.batch_alter_table(
+        "playlist_items", reflect_kwargs={"resolve_fks": False}
+    ) as batch_op:
         batch_op.create_check_constraint(
             "ck_playlist_items_position_positive", "position >= 1"
         )
 
-    with op.batch_alter_table("schedules") as batch_op:
+    with op.batch_alter_table(
+        "schedules", reflect_kwargs={"resolve_fks": False}
+    ) as batch_op:
         batch_op.create_check_constraint(
             "ck_schedules_volume_range", "volume >= 0 AND volume <= 100"
         )
@@ -37,7 +41,9 @@ def upgrade() -> None:
             "ck_schedules_time_range", "start_time < end_time"
         )
 
-    with op.batch_alter_table("playback_events") as batch_op:
+    with op.batch_alter_table(
+        "playback_events", reflect_kwargs={"resolve_fks": False}
+    ) as batch_op:
         batch_op.create_check_constraint(
             "ck_playback_events_time_order",
             "ended_at IS NULL OR ended_at >= started_at",
@@ -45,16 +51,22 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.batch_alter_table("playback_events") as batch_op:
+    with op.batch_alter_table(
+        "playback_events", reflect_kwargs={"resolve_fks": False}
+    ) as batch_op:
         batch_op.drop_constraint(
             "ck_playback_events_time_order", type_="check"
         )
 
-    with op.batch_alter_table("schedules") as batch_op:
+    with op.batch_alter_table(
+        "schedules", reflect_kwargs={"resolve_fks": False}
+    ) as batch_op:
         batch_op.drop_constraint("ck_schedules_time_range", type_="check")
         batch_op.drop_constraint("ck_schedules_volume_range", type_="check")
 
-    with op.batch_alter_table("playlist_items") as batch_op:
+    with op.batch_alter_table(
+        "playlist_items", reflect_kwargs={"resolve_fks": False}
+    ) as batch_op:
         batch_op.drop_constraint(
             "ck_playlist_items_position_positive", type_="check"
         )

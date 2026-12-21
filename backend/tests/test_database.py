@@ -110,3 +110,42 @@ def test_initial_migration_upgrades_and_downgrades(
 
     command.downgrade(config, "base")
     assert inspect(engine).get_table_names() == ["alembic_version"]
+
+
+@pytest.mark.filterwarnings("error::sqlalchemy.exc.SAWarning")
+def test_sqlite_registration_index_survives_migration_round_trip(
+    tmp_path: Path, monkeypatch
+) -> None:
+    url = f"sqlite+pysqlite:///{(tmp_path / 'registration.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    config = Config("alembic.ini")
+    command.upgrade(config, "head")
+    engine = create_engine(url)
+    with Session(engine) as session:
+        session.add(User(name="Jina", email="Jina@example.com"))
+        session.commit()
+
+    # 0007 keeps registration data and the lower(email) index on downgrade.
+    # Roll back through the batch migrations that reference users, then reapply.
+    command.downgrade(config, "0002")
+    command.upgrade(config, "head")
+
+    inspector = inspect(engine)
+    for table, expected in {
+        "requests": {"user_id", "reviewed_by", "track_id"},
+        "playlist_items": {"playlist_id", "track_id"},
+        "schedules": {"playlist_id"},
+        "playback_events": {"schedule_id", "track_id"},
+    }.items():
+        assert {
+            column
+            for key in inspector.get_foreign_keys(table)
+            for column in key["constrained_columns"]
+        } == expected
+
+    with Session(engine) as session:
+        assert session.scalar(select(User.email)) == "Jina@example.com"
+        session.add(User(name="Duplicate", email="jina@example.com"))
+        with pytest.raises(IntegrityError, match="uq_users_email_lower"):
+            session.commit()
+    engine.dispose()

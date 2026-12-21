@@ -14,12 +14,16 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table("requests") as batch_op:
+    with op.batch_alter_table(
+        "requests", reflect_kwargs={"resolve_fks": False}
+    ) as batch_op:
         batch_op.create_unique_constraint(
             "uq_requests_user_id_track_id", ["user_id", "track_id"]
         )
 
 
 def downgrade() -> None:
-    with op.batch_alter_table("requests") as batch_op:
+    with op.batch_alter_table(
+        "requests", reflect_kwargs={"resolve_fks": False}
+    ) as batch_op:
         batch_op.drop_constraint("uq_requests_user_id_track_id", type_="unique")
