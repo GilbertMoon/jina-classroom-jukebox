@@ -245,6 +245,7 @@
                   <label for="direct-ytdlp-artist" class="form-label small">가수 또는 채널 (선택)</label>
                   <input id="direct-ytdlp-artist" class="form-control form-control-sm" maxlength="300" placeholder="예: Lofi Channel">
                 </div>
+                <p class="col-12 small text-secondary mb-0" id="direct-metadata-feedback" role="status" hidden></p>
                 <div class="col-md-9 d-flex align-items-center">
                   <label class="form-check small mb-0">
                     <input id="direct-ytdlp-apply-loudnorm" type="checkbox" class="form-check-input" checked>
@@ -401,7 +402,7 @@
       </div>
     </footer>
 
-    <script src="{{ url_for('static', path='/ui.js') }}?v=20261215-2" defer></script>
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=integrated-player-2" defer></script>
+    <script src="{{ url_for('static', path='/ui.js') }}?v=20261221-song" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261221-song" defer></script>
   </body>
 </html>

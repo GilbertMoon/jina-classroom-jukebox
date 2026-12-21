@@ -12,7 +12,7 @@ from sqlalchemy import or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from backend.app.auth_dependencies import AdminUser, AdminUserWithCsrf, DatabaseSession
+from backend.app.auth_dependencies import AdminUser, AdminUserWithCsrf, DatabaseSession, UserWithCsrf
 from backend.app.config import (
     get_max_media_size_bytes,
     get_media_root,
@@ -32,6 +32,7 @@ from backend.app.services.media import (
     media_filename,
     ytdlp_acquisition_provider,
 )
+from backend.app.services.youtube_metadata import MetadataUnavailable, lookup_song
 from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
 
 
@@ -51,6 +52,22 @@ class MediaUploadResponse(BaseModel):
     source_sha256: str
     sha256: str
     loudnorm_applied: bool = False
+
+
+class MetadataRequest(BaseModel):
+    youtube_url: str = Field(min_length=1, max_length=2048)
+
+
+@router.post("/youtube-metadata")
+def youtube_metadata(payload: MetadataRequest, user: UserWithCsrf):
+    video_id = extract_youtube_video_id(payload.youtube_url)
+    if not video_id:
+        raise HTTPException(422, "올바른 YouTube 영상 주소를 입력해 주세요.")
+    try:
+        title, artist = lookup_song(video_id)
+    except MetadataUnavailable as exc:
+        raise HTTPException(503, "곡 정보를 찾지 못했습니다. 직접 입력해 주세요.") from exc
+    return {"title": title, "artist_or_channel": artist or None}
 
 
 class YtDlpDownloadRequest(BaseModel):
@@ -183,6 +200,7 @@ def _finalize_and_commit_media(
     audit_action: str,
     include_youtube_video_id: bool = False,
     allow_processing: bool = False,
+    song_info: tuple[str, str | None] | None = None,
 ) -> MediaUploadResponse:
     with media_commit_lock:
         _acquire_media_hash_locks(db, {source_sha256, final_sha256})
@@ -218,6 +236,8 @@ def _finalize_and_commit_media(
             os.replace(final_candidate, final_path)
             final_written = True
 
+            if song_info is not None:
+                track.title, track.artist_or_channel = song_info
             track.media_path = final_path.name
             track.source_sha256 = source_sha256
             track.sha256 = final_sha256
@@ -443,10 +463,10 @@ async def acquire_track_via_ytdlp(
     user: AdminUserWithCsrf,
     db: DatabaseSession,
     audit_action: str,
+    song_info: tuple[str, str | None] | None = None,
 ) -> MediaUploadResponse:
     track_id = track.id
-    track_title = track.title
-    track_artist = track.artist_or_channel
+    track_title, track_artist = song_info or (track.title, track.artist_or_channel)
     original_filename = f"{track.youtube_video_id or track_id}.mp3"
 
     should_normalize = apply_loudnorm and is_loudnorm_enabled()
@@ -580,6 +600,7 @@ async def acquire_track_via_ytdlp(
             audit_action=audit_action,
             include_youtube_video_id=True,
             allow_processing=True,
+            song_info=song_info,
         )
 
 
@@ -858,6 +879,7 @@ async def direct_download_via_ytdlp(
             user=user,
             db=db,
             audit_action="media.direct_ytdlp_download",
+            song_info=(cleaned_title, (payload.artist_or_channel or "").strip() or track.artist_or_channel),
         )
     except Exception:
         db.rollback()

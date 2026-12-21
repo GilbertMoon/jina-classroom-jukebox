@@ -1107,6 +1107,11 @@ elements.directUploadForm.addEventListener("submit", async (event) => {
   }
 });
 
+bindSongMetadata(
+  elements.directYtDlpUrl, elements.directYtDlpTitle, elements.directYtDlpArtist,
+  document.querySelector("#direct-metadata-feedback"),
+);
+
 elements.directYtDlpForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   elements.directYtDlpSubmit.disabled = true;

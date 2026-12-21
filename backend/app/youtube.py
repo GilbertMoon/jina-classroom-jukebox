@@ -3,7 +3,7 @@ from urllib.parse import parse_qs, urlparse
 
 
 VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
-YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com"}
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
 
 
 def extract_youtube_video_id(value: str) -> str | None:
@@ -20,11 +20,13 @@ def extract_youtube_video_id(value: str) -> str | None:
     candidate: str | None = None
     if host in YOUTUBE_HOSTS and parsed.path == "/watch":
         candidate = parse_qs(parsed.query).get("v", [None])[0]
-    elif host == "youtu.be":
+    elif host in {"youtu.be", "www.youtu.be"}:
         candidate = parsed.path.removeprefix("/").split("/", 1)[0]
+    elif host in {"youtube-nocookie.com", "www.youtube-nocookie.com"} and parsed.path.startswith("/embed/"):
+        candidate = parsed.path[len("/embed/"):]
     elif host in YOUTUBE_HOSTS:
         parts = [part for part in parsed.path.split("/") if part]
-        if len(parts) == 2 and parts[0] in {"shorts", "embed"}:
+        if len(parts) == 2 and parts[0] in {"shorts", "embed", "live"}:
             candidate = parts[1]
 
     return candidate if candidate and VIDEO_ID_PATTERN.fullmatch(candidate) else None

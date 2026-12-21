@@ -47,6 +47,7 @@
                 <input id="youtube-url" name="youtube_url" type="url" class="form-control" placeholder="YouTube 영상 주소를 붙여 넣어 주세요" required>
               </div>
             </div>
+            <p class="col-12 small text-secondary mb-0" id="song-metadata-feedback" role="status" hidden></p>
             <div class="col-md-7">
               <label for="title" class="form-label small">곡 제목</label>
               <input id="title" name="title" class="form-control" maxlength="300" placeholder="예: 봄날의 산책" required>
@@ -129,7 +130,7 @@
       <button type="button" data-student-tab="wish"><i class="bi bi-bookmark-heart" aria-hidden="true"></i><span>Wish List <span class="count-chip d-none" data-count="wish">0</span></span></button>
     </nav>
 
-    <script src="{{ url_for('static', path='/ui.js') }}?v=20261215-2" defer></script>
-    <script src="{{ url_for('static', path='/student.js') }}?v=20261215-2" defer></script>
+    <script src="{{ url_for('static', path='/ui.js') }}?v=20261221-song" defer></script>
+    <script src="{{ url_for('static', path='/student.js') }}?v=20261221-song" defer></script>
   </body>
 </html>

@@ -142,6 +142,11 @@ function updatePreview() {
 
 [youtubeUrlInput, titleInput, artistInput].forEach((input) => input.addEventListener("input", updatePreview));
 
+bindSongMetadata(
+  youtubeUrlInput, titleInput, artistInput,
+  document.querySelector("#song-metadata-feedback"), updatePreview,
+);
+
 /* ---------- 내 신청 ---------- */
 
 function requestStatus(item) {

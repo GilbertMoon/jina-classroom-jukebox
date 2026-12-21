@@ -33,6 +33,7 @@ function youtubeIdFromUrl(url) {
   if (!url) return null;
   try {
     const parsed = new URL(url.trim());
+    if (!["http:", "https:"].includes(parsed.protocol)) return null;
     const host = parsed.hostname.replace(/^www\.|^m\.|^music\./, "");
     let id = null;
     if (host === "youtu.be") {
@@ -114,4 +115,88 @@ function makeEmpty(icon, message) {
 function formatTime(seconds) {
   const safe = Math.max(0, Math.floor(seconds || 0));
   return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, "0")}`;
+}
+
+/* 유튜브 주소를 바꾸면 자동 입력한 값만 비우고, 직접 편집한 값은 유지합니다. */
+function bindSongMetadata(url, title, artist, feedback, update = () => {}) {
+  const filled = new Map();
+  const edited = new Set();
+  let currentId = null;
+  let timer;
+  let pending;
+
+  for (const field of [title, artist]) {
+    field.addEventListener("input", () => {
+      edited.add(field);
+      filled.delete(field);
+    });
+  }
+
+  function cancel() {
+    clearTimeout(timer);
+    pending?.abort();
+    pending = null;
+    feedback.textContent = "";
+    feedback.hidden = true;
+  }
+
+  async function lookup() {
+    const controller = new AbortController();
+    pending = controller;
+    feedback.hidden = false;
+    feedback.textContent = "곡 정보를 찾고 있어요…";
+    try {
+      const response = await fetch("/api/media/youtube-metadata", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": document.querySelector('meta[name="csrf-token"]').content,
+        },
+        body: JSON.stringify({ youtube_url: url.value.trim() }),
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("metadata");
+      const data = await response.json();
+      if (pending !== controller || currentId !== youtubeIdFromUrl(url.value)) return;
+      for (const [field, value] of [[title, data.title], [artist, data.artist_or_channel]]) {
+        if (!value || edited.has(field) || field.value.trim()) continue;
+        field.value = value;
+        filled.set(field, field.value);
+      }
+      feedback.hidden = !filled.size;
+      feedback.textContent = filled.size ? "곡 정보를 채웠어요. 필요하면 수정해 주세요." : "";
+      update();
+    } catch {
+      if (pending !== controller) return;
+      feedback.textContent = "곡 정보를 찾지 못했어요. 직접 입력해 주세요.";
+    } finally {
+      if (pending === controller) pending = null;
+    }
+  }
+
+  function onUrlChange() {
+    const id = youtubeIdFromUrl(url.value);
+    if (id === currentId) return;
+    cancel();
+    currentId = id;
+    for (const [field, value] of filled) {
+      if (field.value === value) field.value = "";
+    }
+    filled.clear();
+    edited.clear();
+    update();
+    if (id && (!title.value.trim() || !artist.value.trim())) {
+      timer = setTimeout(lookup, 400);
+    }
+  }
+
+  url.form.addEventListener("reset", () => {
+    cancel();
+    currentId = null;
+    filled.clear();
+    edited.clear();
+  });
+  url.addEventListener("input", onUrlChange);
+  url.addEventListener("change", onUrlChange);
+  onUrlChange();
 }
