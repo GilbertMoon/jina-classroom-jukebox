@@ -1221,10 +1221,63 @@ section[id] { scroll-margin-top: 1rem; }
   margin-top: 0.4rem;
 }
 
-.up-next {
-  align-items: center;
-  display: flex;
-  gap: 1rem;
+.now-hero-controls,
+.player-buttons { gap: clamp(0.15rem, 1vw, 0.65rem); flex-wrap: nowrap; }
+.now-hero-controls .icon-btn { color: rgba(255, 255, 255, 0.85); font-size: 1.15rem; }
+.skip-button .bi { color: var(--text); font-size: 1.5rem; }
+.now-hero-controls .skip-button .bi { font-size: 1.85rem; }
+.mode-button { position: relative; }
+.mode-button.is-on { color: #b9afff; background: var(--accent-soft); }
+.mode-button.is-on::after {
+  background: currentColor;
+  border-radius: 50%;
+  bottom: 0.1rem;
+  content: "";
+  height: 4px;
+  position: absolute;
+  width: 4px;
+}
+.stop-button { margin-left: 0.35rem; }
+.source-line, .library-actions { display: flex; align-items: center; gap: 0.65rem; }
+.source-line {
+  color: rgba(255,255,255,0.78);
+  font-size: 0.85rem;
+  margin-top: 1rem;
+  min-height: 1.3rem;
+}
+#queue-source { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#queue-position { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+#queue-count { color: var(--text-muted); font-size: 0.86rem; margin-left: 0.25rem; }
+#current-queue { max-height: 23rem; overflow-y: auto; scrollbar-width: thin; }
+#current-queue .track-row[aria-current] { background: var(--accent-soft); }
+#current-queue .track-row[aria-current] :is(.track-rank, .track-title) { color: #bdadff; }
+#current-queue .track-meta { color: var(--text-muted); }
+#current-queue.is-shuffled .track-rank { display: none; }
+.queue-next, .library-start, .track-play, #playlist-shuffle-button { color: #bfb4ff; }
+.queue-next { flex-shrink: 0; font-size: 0.78rem; font-weight: 600; }
+.device-details { font-size: 0.88rem; margin-top: 1.25rem; color: var(--text-muted); }
+.library-actions { margin: 0 0 1.3rem; }
+.play-slot, .track-play { flex: 0 0 2.25rem; }
+.playlist-more { position: relative; }
+.playlist-more summary { list-style: none; }
+.playlist-more summary::-webkit-details-marker { display: none; }
+.playlist-more .panel {
+  background: var(--surface-2);
+  box-shadow: var(--shadow);
+  display: grid;
+  min-width: max-content;
+  padding: 0.4rem;
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 5;
+}
+.playlist-more .btn { justify-content: flex-start; font-size: 0.9rem; }
+.playlist-more summary.btn { justify-content: center; }
+#playlist-editor { overflow: visible; }
+#playlist-save-button[hidden] { display: none; }
+@media (hover: none) {
+  .album-card .album-play { opacity: 1; transform: none; }
 }
 
 /* ---------- 운영 상태 ---------- */
@@ -1923,6 +1976,38 @@ section[id] { scroll-margin-top: 1rem; }
   .request-form-actions .btn { flex: 1 1 100%; }
   .hide-xs { display: none !important; }
   .now-hero-cover .cover { --size: 8rem; }
+}
+
+@media (max-width: 575.98px) {
+  .player-bar {
+    height: auto;
+    min-height: var(--player-h);
+    grid-template-columns: 1fr;
+    gap: 0.1rem;
+    padding: 0.55rem 0.8rem calc(0.4rem + env(safe-area-inset-bottom));
+  }
+  .app-shell { padding-bottom: calc(7rem + env(safe-area-inset-bottom)); }
+  .player-now, .player-center { justify-content: center; }
+  .player-bar .player-now .cover { --size: 1.65rem; }
+  .player-now .min-w-0 { display: flex; align-items: baseline; gap: 0.55rem; }
+  .player-now .track-title { font-size: 0.85rem; }
+  .player-now .track-sub { margin: 0; }
+  .player-buttons, .now-hero-controls { justify-content: space-between; gap: 0; width: 100%; }
+  .player-buttons { max-width: 21rem; }
+  .now-hero { gap: 1rem; padding: 1.2rem; }
+  .now-hero-controls .play-btn { height: 3rem; width: 3rem; }
+  .stop-button { margin: 0; }
+  .playlist-queue .track-meta, #media-library-list .track-rank, #panel-media .track-rank,
+  #current-queue .track-rank { display: none; }
+  #media-library-list .track-row, .playlist-queue .track-row { gap: 0.35rem; padding-inline: 0; }
+  .playlist-queue .track-actions { gap: 0; }
+  .playlist-queue .track-rank { display: none; }
+  #media-library-list .cover { --size: 2.2rem; }
+  .playlist-actions { position: relative; }
+  .playlist-more { position: static; }
+  .playlist-more .panel { right: 0; }
+  .app-topbar { gap: 0.4rem; }
+  #player-refresh-button span { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

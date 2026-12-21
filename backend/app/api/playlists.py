@@ -8,9 +8,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from backend.app.api.player import (
-    enrich_player_status,
-    load_playlist_tracks,
-    run_player_command,
+    playlist_tracks,
+    start_queue,
 )
 from backend.app.auth_dependencies import (
     AdminUserWithCsrf,
@@ -20,7 +19,6 @@ from backend.app.auth_dependencies import (
 from backend.app.models import ControlAuditLog, Playlist, PlaylistItem, Schedule, Track
 from backend.app.models.entities import MediaStatus
 from backend.app.services.emergency import is_emergency_stopped, playback_lock
-from backend.app.services.player import player
 
 
 router = APIRouter(prefix="/api/playlists", tags=["playlists"])
@@ -274,6 +272,8 @@ def play_playlist_now(
     playlist_id: UUID,
     user: AdminUserWithCsrf,
     db: DatabaseSession,
+    track_id: UUID | None = None,
+    shuffle: bool | None = None,
 ):
     playlist = db.scalar(playlist_query().where(Playlist.id == playlist_id))
     if playlist is None:
@@ -293,8 +293,7 @@ def play_playlist_now(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="비상 정지를 먼저 해제해 주세요.",
             )
-        run_player_command(load_playlist_tracks, playlist)
-        result = enrich_player_status(run_player_command(player.play), db)
+        result = start_queue(db, playlist_tracks(playlist), playlist.name, track_id, shuffle)
 
     db.add(
         ControlAuditLog(
@@ -304,6 +303,7 @@ def play_playlist_now(
                 "playlist_id": str(playlist.id),
                 "name": playlist.name,
                 "track_count": len(playlist.items),
+                "start_track": str(track_id) if track_id else None,
             },
         )
     )

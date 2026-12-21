@@ -121,14 +121,17 @@ class ScheduleRunner:
             self.started_playback = False
             try:
                 player.load_playlist(
-                    PlayerTrack(
-                        id=str(item.track.id),
-                        title=item.track.title,
-                        artist=item.track.artist_or_channel or "가수 미입력",
-                        duration_seconds=item.track.duration_seconds or 0,
-                        media_path=item.track.media_path,
-                    )
-                    for item in ordered_items
+                    [
+                        PlayerTrack(
+                            id=str(item.track.id),
+                            title=item.track.title,
+                            artist=item.track.artist_or_channel or "가수 미입력",
+                            duration_seconds=item.track.duration_seconds or 0,
+                            media_path=item.track.media_path,
+                        )
+                        for item in ordered_items
+                    ],
+                    name=active.playlist.name,
                 )
                 if is_emergency_stopped(db):
                     return

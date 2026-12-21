@@ -35,11 +35,13 @@ class PlayerConfigurationError(PlayerError):
 class PlayerBackend(Protocol):
     def load_playlist(self, tracks: Iterable[Track]) -> None: ...
     def status(self) -> dict[str, Any]: ...
-    def play(self) -> dict[str, Any]: ...
+    def play(self, position: int | None = None) -> dict[str, Any]: ...
     def set_playback_options(self, shuffle: bool, repeat_mode: str) -> dict[str, Any]: ...
     def pause(self) -> dict[str, Any]: ...
     def stop(self) -> dict[str, Any]: ...
     def next(self) -> dict[str, Any]: ...
+    def previous(self) -> dict[str, Any]: ...
+    def queue(self) -> list[dict[str, Any]]: ...
     def set_volume(self, volume: int) -> dict[str, Any]: ...
     def set_muted(self, muted: bool) -> dict[str, Any]: ...
 
@@ -56,6 +58,7 @@ class FakePlayer:
         self.reset()
 
     def reset(self) -> None:
+        self._queue_version = 0
         self._source_playlist = self._demo_playlist
         self._playlist = self._demo_playlist
         self._shuffle = False
@@ -75,6 +78,7 @@ class FakePlayer:
         self._progress_seconds = 0
 
     def _apply_order(self, current_track: Track | None = None) -> None:
+        self._queue_version += 1
         if self._shuffle:
             remaining = list(self._source_playlist)
             if current_track in remaining:
@@ -112,20 +116,38 @@ class FakePlayer:
             "shuffle": self._shuffle,
             "repeat_mode": self._repeat_mode,
             "queue_length": len(self._playlist),
+            "queue_version": str(self._queue_version),
+            "current_index": self._current_index,
+            "next_index": self._playlist.index(next_track) if next_track.id is not None else None,
             "connected": True,
         }
 
-    def play(self) -> dict[str, Any]:
+    def play(self, position: int | None = None) -> dict[str, Any]:
+        if position is not None:
+            selected = self._source_playlist[position]
+            self._apply_order(selected)
+            self._progress_seconds = 0
         self._state = PlaybackState.PLAYING
+        return self.status()
+
+    def queue(self) -> list[dict[str, Any]]:
+        return [asdict(track) for track in self._playlist]
+
+    def previous(self) -> dict[str, Any]:
+        if self._current_index > 0:
+            self._current_index -= 1
+        elif self._repeat_mode == "all":
+            self._current_index = len(self._playlist) - 1
+        self._progress_seconds = 0
         return self.status()
 
     def set_playback_options(self, shuffle: bool, repeat_mode: str) -> dict[str, Any]:
         if repeat_mode not in {"off", "all", "one"}:
             raise ValueError("repeat_mode must be off, all, or one.")
-        current_track = self._playlist[self._current_index]
-        self._shuffle = shuffle
         self._repeat_mode = repeat_mode
-        self._apply_order(current_track)
+        if self._shuffle != shuffle:
+            self._shuffle = shuffle
+            self._apply_order(self._playlist[self._current_index])
         return self.status()
 
     def pause(self) -> dict[str, Any]:
@@ -172,10 +194,12 @@ class PlayerManager:
     def use_fake(self) -> None:
         self._backend: PlayerBackend = FakePlayer()
         self._backend_name = "fake"
+        self.queue_name = "모의 재생"
 
     def use_backend(self, backend: PlayerBackend, name: str) -> None:
         self._backend = backend
         self._backend_name = name
+        self.queue_name = "재생 목록"
 
     def configure_from_env(self) -> None:
         backend_name = os.getenv("PLAYER_BACKEND", "fake").strip().lower()
@@ -192,18 +216,28 @@ class PlayerManager:
         )
 
     def reset(self) -> None:
+        self.queue_name = "재생 목록"
         reset = getattr(self._backend, "reset", None)
         if reset is not None:
             reset()
 
-    def load_playlist(self, tracks: Iterable[Track]) -> None:
+    def load_playlist(self, tracks: Iterable[Track], name: str = "재생 목록") -> None:
         self._backend.load_playlist(tracks)
+        self.queue_name = name
 
     def status(self) -> dict[str, Any]:
         return self._backend.status()
 
-    def play(self) -> dict[str, Any]:
-        return self._backend.play()
+    def play(self, position: int | None = None) -> dict[str, Any]:
+        if position is None:
+            return self._backend.play()
+        return self._backend.play(position)
+
+    def previous(self) -> dict[str, Any]:
+        return self._backend.previous()
+
+    def queue(self) -> list[dict[str, Any]]:
+        return self._backend.queue()
 
     def set_playback_options(self, shuffle: bool, repeat_mode: str) -> dict[str, Any]:
         return self._backend.set_playback_options(shuffle, repeat_mode)

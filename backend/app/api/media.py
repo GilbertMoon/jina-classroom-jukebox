@@ -89,7 +89,7 @@ async def list_media_library(user: AdminUser, db: DatabaseSession):
     tracks = db.scalars(
         select(Track)
         .where(Track.media_status != MediaStatus.NOT_AVAILABLE)
-        .order_by(Track.created_at.desc())
+        .order_by(Track.created_at.desc(), Track.id)
     ).all()
     return [
         MediaLibraryItem(

@@ -15,8 +15,10 @@ const elements = {
   connectionBadge: document.querySelector("#connection-badge"),
   connectionTitle: document.querySelector("#connection-title"),
   connectionDescription: document.querySelector("#connection-description"),
-  nextTitle: document.querySelector("#next-title"),
-  nextArtist: document.querySelector("#next-artist"),
+  queue: document.querySelector("#current-queue"),
+  queueSource: document.querySelector("#queue-source"),
+  queuePosition: document.querySelector("#queue-position"),
+  queueCount: document.querySelector("#queue-count"),
   volume: document.querySelector("#volume"),
   volumeValue: document.querySelector("#volume-value"),
   muteButton: document.querySelector("#mute-button"),
@@ -71,10 +73,9 @@ const elements = {
   scheduleList: document.querySelector("#schedule-list"),
   scheduleRefreshButton: document.querySelector("#schedule-refresh-button"),
   playerRefreshButton: document.querySelector("#player-refresh-button"),
-  playAllButton: document.querySelector("#play-all-button"),
-  shuffleToggle: document.querySelector("#shuffle-toggle"),
-  repeatMode: document.querySelector("#repeat-mode"),
-  playbackModeSummary: document.querySelector("#playback-mode-summary"),
+  playlistShuffleButton: document.querySelector("#playlist-shuffle-button"),
+  modeButtons: document.querySelectorAll("[data-mode]"),
+  libraryButtons: document.querySelectorAll("[data-library]"),
 };
 
 let reviewItems = [];
@@ -158,12 +159,104 @@ function renderVolumeFill() {
 
 const repeatModeLabels = { off: "반복 끔", all: "전체 반복", one: "한 곡 반복" };
 
+const nextRepeatMode = { off: "all", all: "one", one: "off" };
+let changingMode = false;
+let queueVersion = null;
+let queueRequest = 0;
+let queueSnapshot = null;
+let queueDisplayKey = "";
+
 function renderPlaybackOptions(state) {
-  const repeatMode = Object.prototype.hasOwnProperty.call(repeatModeLabels, state.repeat_mode) ? state.repeat_mode : "off";
-  elements.shuffleToggle.checked = Boolean(state.shuffle);
-  elements.repeatMode.value = repeatMode;
-  const queueLength = Number.isFinite(state.queue_length) ? ` · 대기 ${state.queue_length}곡` : "";
-  elements.playbackModeSummary.textContent = `${state.shuffle ? "랜덤 셔플" : "순차 재생"} · ${repeatModeLabels[repeatMode]}${queueLength}`;
+  const repeat = state.repeat_mode || "off";
+  for (const button of elements.modeButtons) {
+    const shuffle = button.dataset.mode === "shuffle";
+    const active = shuffle ? state.shuffle : repeat !== "off";
+    const label = shuffle
+      ? (state.shuffle ? "셔플 끄기 · 순차 재생" : "셔플 켜기")
+      : `${repeatModeLabels[repeat]} · ${repeatModeLabels[nextRepeatMode[repeat]]}으로 전환`;
+    button.classList.toggle("is-on", active);
+    button.title = label;
+    button.setAttribute("aria-label", shuffle ? "랜덤 셔플" : label);
+    button.disabled = changingMode;
+    if (shuffle) button.setAttribute("aria-pressed", String(active));
+    else button.querySelector("i").className = repeat === "one" ? "bi bi-repeat-1" : "bi bi-repeat";
+  }
+  const description = document.querySelector("#mode-description");
+  const summary = `${state.shuffle ? "랜덤 셔플" : "순차 재생"} · ${repeatModeLabels[repeat]}`;
+  if (description.textContent !== summary) description.textContent = summary;
+}
+
+function renderQueue(state) {
+  const { current_index: current, next_index: next, queue_length: count } = state;
+  document.querySelectorAll('[data-action="previous"], [data-action="next"]').forEach((button) => {
+    button.disabled = !count;
+  });
+  elements.queueCount.textContent = `${count}곡`;
+  elements.queuePosition.textContent = state.shuffle && count ? "셔플" : Number.isInteger(current) ? `${current + 1} / ${count}` : "";
+  const version = `${state.backend}:${state.queue_version}:${count}`;
+  if (queueVersion !== version) {
+    queueVersion = version;
+    queueDisplayKey = "";
+    queueSnapshot = null;
+    const ticket = ++queueRequest;
+    elements.queueSource.textContent = count ? "재생 목록" : "선택한 곡 없음";
+    if (!count) {
+      elements.queue.replaceChildren(makeEmpty("music-note-list", "전체 재생을 누르거나 라이브러리에서 곡을 골라 주세요."));
+      return;
+    }
+    elements.queue.textContent = "대기열을 불러오는 중…";
+    request("/api/player/queue", { silent: true }).then((snapshot) => {
+      if (ticket !== queueRequest) return;
+      queueSnapshot = snapshot;
+      elements.queueSource.textContent = snapshot.name;
+      for (const item of snapshot.items) {
+        if (item.youtube_video_id) thumbByTrack.set(String(item.id), item.youtube_video_id);
+      }
+      document.querySelectorAll('[data-cover="current"]').forEach((cover) => {
+        paintCoverOnce(cover, lastPlayerState.current_track);
+      });
+      renderQueue(lastPlayerState);
+    }).catch(() => {
+      if (ticket !== queueRequest) return;
+      queueVersion = null;
+      elements.queue.textContent = "대기열을 불러오지 못했습니다. 잠시 후 다시 시도합니다.";
+    });
+    return;
+  }
+  if (!queueSnapshot) return;
+  const key = `${current}:${next}:${state.playback_state}:${state.repeat_mode}:${state.shuffle}`;
+  if (key === queueDisplayKey) return;
+  queueDisplayKey = key;
+  elements.queue.classList.toggle("is-shuffled", state.shuffle);
+  const rows = queueSnapshot.items.map((track, index) => {
+    const row = makeRow();
+    const rank = makeText("span", "track-rank", String(index + 1));
+    if (index === current) {
+      row.setAttribute("aria-current", "true");
+      rank.replaceChildren(makeIcon(state.playback_state === "playing" ? "soundwave" : "music-note-beamed"));
+    }
+    row.append(rank, makeCover(track.title, thumbByTrack.get(String(track.id)), "sm"),
+      makeTrackMain(track.title, track.artist));
+    if (index === next) row.append(makeText("span", "queue-next", next === current ? "다시 재생" : "다음 곡"));
+    row.append(makeText("span", "track-meta", track.duration_seconds ? formatTime(track.duration_seconds) : "—"));
+    return row;
+  });
+  // MPD only reveals the next shuffled song. Keep the remaining rows in library order.
+  if (state.shuffle && rows[current]) {
+    const first = [rows[current]];
+    if (rows[next] && next !== current) first.push(rows[next]);
+    const others = rows.filter((_, index) => index !== current && index !== next);
+    elements.queue.replaceChildren(...first, ...others);
+    elements.queue.scrollTop = 0;
+  } else {
+    elements.queue.replaceChildren(...rows);
+  }
+  if (rows[current] && !state.shuffle) {
+    const offset = rows[current].getBoundingClientRect().top - elements.queue.getBoundingClientRect().top;
+    if (offset < 0 || offset + rows[current].offsetHeight > elements.queue.clientHeight) {
+      elements.queue.scrollTop += offset - rows[current].offsetHeight;
+    }
+  }
 }
 
 function render(state) {
@@ -190,12 +283,10 @@ function render(state) {
 
   const current = state.current_track;
   bindText("track-title", current.title);
-  bindText("track-artist", current.artist);
+  bindText("track-artist", state.queue_length ? current.artist : "라이브러리에서 곡을 선택해 주세요.");
   document.querySelectorAll('[data-cover="current"]').forEach((cover) => paintCoverOnce(cover, current));
   setCoverColors(elements.nowHero, current.title);
-  elements.nextTitle.textContent = state.next_track.title;
-  elements.nextArtist.textContent = state.next_track.artist;
-  document.querySelectorAll('[data-cover="next"]').forEach((cover) => paintCoverOnce(cover, state.next_track));
+  renderQueue(state);
   renderProgress(state.progress_seconds, current.duration_seconds);
   renderPlaybackOptions(state);
 
@@ -419,7 +510,6 @@ function renderReviewList(items = reviewItems) {
   if (learnedThumb) {
     if (lastPlayerState) render(lastPlayerState);
     if (mediaItems) renderMediaLibrary();
-    renderPlaylistCards();
     renderPlaylistEditor();
   }
 
@@ -663,8 +753,21 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function playable(item) {
+  return item.status === "READY" && Boolean(item.media_filename);
+}
+
+function trackPlayButton(title, onPlay) {
+  const button = makeButton("btn btn-ghost icon-btn track-play", "play-fill", "", `${title}부터 재생`);
+  button.addEventListener("click", () => onPlay(button));
+  return button;
+}
+
 function renderMediaLibrary() {
   const items = mediaItems || [];
+  const count = items.filter(playable).length;
+  document.querySelector("#library-count").textContent = `재생 가능한 음원 ${count}곡 · 전체 ${items.length}곡`;
+  for (const button of elements.libraryButtons) button.disabled = startingQueue || !count;
   if (!items.length) {
     elements.mediaLibraryList.replaceChildren(makeEmpty("collection-play", "아직 관리 중인 음원이 없어요."));
     return;
@@ -689,6 +792,9 @@ function renderMediaLibrary() {
       makeTrackMain(item.title, item.artist_or_channel || "가수·채널 미입력", rights),
       file,
       status,
+      playable(item)
+        ? trackPlayButton(item.title, (button) => playLibrary(button, item.track_id))
+        : makeText("span", "play-slot", ""),
     );
     return row;
   }));
@@ -727,8 +833,13 @@ function updatePlaylistActionState() {
   const hasTracks = editingTrackIds.length > 0;
   const dirty = hasUnsavedPlaylistChanges();
   elements.playlistSaveButton.disabled = disabled || !dirty;
+  elements.playlistSaveButton.hidden = !dirty;
   elements.playlistActivateButton.disabled = disabled || !hasTracks;
-  elements.playlistPlayButton.disabled = disabled || !hasTracks;
+  elements.playlistPlayButton.disabled = startingQueue || disabled || !hasTracks;
+  elements.playlistShuffleButton.disabled = elements.playlistPlayButton.disabled;
+  const prefix = dirty ? "변경 내용을 저장하고 " : "";
+  elements.playlistPlayButton.title = prefix + "순차 재생";
+  elements.playlistShuffleButton.title = prefix + "셔플 재생";
   elements.playlistEditButton.disabled = disabled;
   elements.playlistDeleteButton.disabled = disabled;
   elements.playlistDirtyBadge.classList.toggle("d-none", !dirty);
@@ -753,17 +864,18 @@ function fillCollage(collage, tracks, fallbackTitle) {
 }
 
 function selectPlaylist(playlistId) {
+  if (playlistId === selectedPlaylistId) return;
   selectedPlaylistId = playlistId;
   const playlist = currentPlaylist();
   editingTrackIds = playlist ? playlist.items.map((item) => item.id) : [];
-  renderPlaylistCards();
   renderPlaylistEditor();
 }
 
 function renderPlaylistCards() {
+  const byId = tracksById();
   const cards = playlists.map((playlist) => {
     const displayedTracks = playlist.id === selectedPlaylistId
-      ? editingTrackIds.map((id) => readyTracks.find((track) => track.id === id) || playlist.items.find((track) => track.id === id)).filter(Boolean)
+      ? editingTrackIds.map((id) => byId.get(id)).filter(Boolean)
       : playlist.items;
     const displayedDuration = displayedTracks.reduce((total, track) => total + (track.duration_seconds || 0), 0);
     const card = document.createElement("div");
@@ -853,7 +965,10 @@ function renderPlaylistQueue() {
       });
       const actions = document.createElement("div");
       actions.className = "track-actions";
-      actions.append(up, down, remove);
+      actions.append(
+        trackPlayButton(track.title, (button) => playSelectedPlaylist(button, track.id)),
+        up, down, remove,
+      );
       row.append(
         makeText("span", "track-rank", String(index + 1)),
         makeCover(track.title, thumbByTrack.get(track.id), "sm"),
@@ -923,7 +1038,6 @@ function renderPlaylistSelectors(selectedId = null) {
   }
   const playlist = currentPlaylist();
   editingTrackIds = playlist ? playlist.items.map((item) => item.id) : [];
-  renderPlaylistCards();
   renderPlaylistEditor();
   renderSchedulePlaylistOptions();
 }
@@ -1055,10 +1169,13 @@ elements.playlistCreateCancel.addEventListener("click", () => {
 elements.readyTrackSearch.addEventListener("input", renderReadyTracks);
 
 async function savePlaylistItems(playlist) {
-  await request(`/api/playlists/${playlist.id}/items`, {
+  const saved = await request(`/api/playlists/${playlist.id}/items`, {
     method: "PUT",
     body: JSON.stringify({ track_ids: editingTrackIds }),
   });
+  Object.assign(playlist, saved);
+  renderPlaylistEditor();
+  renderSchedulePlaylistOptions();
 }
 
 elements.playlistSaveButton.addEventListener("click", async () => {
@@ -1066,7 +1183,6 @@ elements.playlistSaveButton.addEventListener("click", async () => {
   if (!playlist) return;
   try {
     await savePlaylistItems(playlist);
-    await loadPlaylistBuilder(playlist.id);
     showNotice(`'${playlist.name}' 재생 순서를 저장했습니다.`);
   } catch (error) {
     showError(error);
@@ -1088,24 +1204,69 @@ elements.playlistActivateButton.addEventListener("click", async () => {
   }
 });
 
-elements.playlistPlayButton.addEventListener("click", async () => {
-  const playlist = currentPlaylist();
-  if (!playlist) return;
-  elements.playlistPlayButton.disabled = true;
+let startingQueue = false;
+
+async function startQueue(button, url, { playlist, trackId, shuffle } = {}) {
+  if (startingQueue || changingMode) return;
+  startingQueue = true;
+  button.disabled = true;
+  const params = new URLSearchParams();
+  if (trackId) params.set("track_id", trackId);
+  if (shuffle !== undefined) params.set("shuffle", String(shuffle));
+  for (const action of elements.libraryButtons) action.disabled = true;
+  const editor = document.querySelector("#playlist-editor");
+  const cards = elements.playlistCards;
+  if (playlist) editor.inert = cards.inert = true;
   try {
-    if (hasUnsavedPlaylistChanges()) {
+    if (playlist && hasUnsavedPlaylistChanges()) {
       await savePlaylistItems(playlist);
     }
-    const state = await request(`/api/playlists/${playlist.id}/play`, {
-      method: "POST",
-    });
+    const state = await request(params.size ? `${url}?${params}` : url, { method: "POST" });
+    queueVersion = null;
     render(state);
-    await loadPlaylistBuilder(playlist.id);
-    showNotice(`'${playlist.name}' 재생을 시작했습니다.`);
+    showNotice(`${state.current_track.title} 재생 중`);
   } catch (error) {
     showError(error);
   } finally {
+    startingQueue = false;
+    button.disabled = false;
+    if (playlist) editor.inert = cards.inert = false;
     updatePlaylistActionState();
+    for (const action of elements.libraryButtons) action.disabled = !mediaItems?.some(playable);
+  }
+}
+
+function playLibrary(button, trackId) {
+  return startQueue(button, "/api/player/play-all", {
+    trackId,
+    shuffle: trackId || button.dataset.library === "current" ? undefined : button.dataset.library === "shuffle",
+  });
+}
+
+function playSelectedPlaylist(button, trackId) {
+  const playlist = currentPlaylist();
+  if (!playlist) return;
+  return startQueue(button, `/api/playlists/${playlist.id}/play`, {
+    playlist, trackId,
+    shuffle: trackId ? undefined : button === elements.playlistShuffleButton,
+  });
+}
+
+for (const button of elements.libraryButtons) {
+  button.addEventListener("click", () => playLibrary(button));
+}
+for (const button of [elements.playlistPlayButton, elements.playlistShuffleButton]) {
+  button.addEventListener("click", () => playSelectedPlaylist(button));
+}
+
+const playlistMore = document.querySelector(".playlist-more");
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".playlist-more summary")) playlistMore.open = false;
+});
+playlistMore.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    playlistMore.open = false;
+    playlistMore.querySelector("summary").focus();
   }
 });
 
@@ -1422,49 +1583,36 @@ document.querySelectorAll("[data-action]").forEach((button) => {
     } catch (error) {
       showError(error);
     } finally {
-      button.disabled = false;
+      const skip = ["previous", "next"].includes(button.dataset.action);
+      button.disabled = skip && lastPlayerState?.queue_length === 0;
     }
   });
 });
 
-async function updatePlaybackOptions() {
-  const previousState = lastPlayerState ? { ...lastPlayerState } : null;
-  elements.shuffleToggle.disabled = true;
-  elements.repeatMode.disabled = true;
-  try {
-    const state = await request("/api/player/options", {
-      method: "PUT",
-      body: JSON.stringify({
-        shuffle: elements.shuffleToggle.checked,
-        repeat_mode: elements.repeatMode.value,
-      }),
-    });
-    render(state);
-    showNotice(`${state.shuffle ? "랜덤 셔플" : "순차 재생"} · ${repeatModeLabels[state.repeat_mode]}을(를) 적용했습니다.`);
-  } catch (error) {
-    if (previousState) render(previousState);
-    showError(error);
-  } finally {
-    elements.shuffleToggle.disabled = false;
-    elements.repeatMode.disabled = false;
-  }
+for (const button of elements.modeButtons) {
+  button.addEventListener("click", async () => {
+    if (!lastPlayerState || changingMode || startingQueue) return;
+    const { shuffle, repeat_mode } = lastPlayerState;
+    const toggleShuffle = button.dataset.mode === "shuffle";
+    changingMode = true;
+    renderPlaybackOptions(lastPlayerState);
+    try {
+      const state = await request("/api/player/options", {
+        method: "PUT",
+        body: JSON.stringify({
+          shuffle: toggleShuffle ? !shuffle : shuffle,
+          repeat_mode: toggleShuffle ? repeat_mode : nextRepeatMode[repeat_mode],
+        }),
+      });
+      render(state);
+    } catch (error) {
+      showError(error);
+    } finally {
+      changingMode = false;
+      renderPlaybackOptions(lastPlayerState);
+    }
+  });
 }
-
-elements.shuffleToggle.addEventListener("change", updatePlaybackOptions);
-elements.repeatMode.addEventListener("change", updatePlaybackOptions);
-
-elements.playAllButton.addEventListener("click", async () => {
-  elements.playAllButton.disabled = true;
-  try {
-    const state = await request("/api/player/play-all", { method: "POST" });
-    render(state);
-    showNotice(`재생 준비된 곡 ${state.queue_length ?? readyTracks.length}곡을 재생합니다.`);
-  } catch (error) {
-    showError(error);
-  } finally {
-    elements.playAllButton.disabled = false;
-  }
-});
 
 elements.volume.addEventListener("input", renderVolumeFill);
 
@@ -1513,7 +1661,9 @@ async function refreshPlayer({ silent = false } = {}) {
     label.textContent = "확인 중…";
   }
   try {
-    render(await request("/api/player/status", { silent }));
+    const previous = lastPlayerState;
+    const state = await request("/api/player/status", { silent });
+    if (previous === lastPlayerState && !startingQueue && !changingMode) render(state);
   } catch (error) {
     try {
       const health = await request("/api/player/health", { silent: true });
@@ -1676,6 +1826,11 @@ function activateTab(tabName, { updateHash = true } = {}) {
   });
 
   elements.appMain.style.setProperty("--page-glow", tabGlows[validTab]);
+
+  if (validTab === "playback" && lastPlayerState && queueSnapshot) {
+    queueDisplayKey = "";
+    renderQueue(lastPlayerState);
+  }
 
   if (updateHash && window.location.hash !== `#${validTab}`) {
     window.history.replaceState(null, "", `#${validTab}`);

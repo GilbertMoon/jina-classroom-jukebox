@@ -16,9 +16,17 @@
     >
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261215-2" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=integrated-player-2" rel="stylesheet">
   </head>
   <body>
+    {% macro transport(large=false) %}
+      <button class="btn btn-ghost icon-btn mode-button" type="button" data-mode="shuffle" aria-label="랜덤 셔플" aria-pressed="false" title="랜덤 셔플" disabled><i class="bi bi-shuffle" aria-hidden="true"></i></button>
+      <button class="btn btn-ghost icon-btn skip-button" type="button" data-action="previous" title="이전 곡" aria-label="이전 곡"><i class="bi bi-skip-start-fill" aria-hidden="true"></i></button>
+      <button class="btn play-btn{{ ' play-btn-lg' if large else '' }}" type="button" data-action="play" data-role="play-toggle" aria-label="재생"><i class="bi bi-play-fill" aria-hidden="true"></i></button>
+      <button class="btn btn-ghost icon-btn skip-button" type="button" data-action="next" title="다음 곡" aria-label="다음 곡"><i class="bi bi-skip-end-fill" aria-hidden="true"></i></button>
+      <button class="btn btn-ghost icon-btn mode-button" type="button" data-mode="repeat" aria-label="반복 끔" title="반복 끔" disabled><i class="bi bi-repeat" aria-hidden="true"></i></button>
+      <button class="btn btn-ghost icon-btn stop-button" type="button" data-action="stop" title="정지" aria-label="정지"><i class="bi bi-stop-fill" aria-hidden="true"></i></button>
+    {% endmacro %}
     <div class="app-shell">
       <aside class="app-sidebar">
         <div class="sidebar-brand">
@@ -50,7 +58,7 @@
           <h1 class="crumb">관리자 운영 대시보드</h1>
           <div class="d-flex align-items-center gap-2">
             <span id="connection-badge" class="status-pill is-muted">연결 확인 중…</span>
-            <button id="player-refresh-button" class="btn btn-sm btn-ghost" type="button"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i><span>상태 새로고침</span></button>
+            <button id="player-refresh-button" aria-label="상태 새로고침" class="btn btn-sm btn-ghost" type="button"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i><span>상태 새로고침</span></button>
           </div>
         </header>
 
@@ -75,50 +83,27 @@
                 <div class="progress-bar" data-bind="progress" style="width: 0%"></div>
               </div>
               <div class="time-row"><span data-bind="elapsed">0:00</span><span data-bind="duration">0:00</span></div>
-              <div class="now-hero-controls" aria-label="재생 제어">
-                <button class="btn play-btn play-btn-lg" type="button" data-action="play" data-role="play-toggle" aria-label="재생"><i class="bi bi-play-fill" aria-hidden="true"></i></button>
-                <button class="btn btn-outline-light icon-btn icon-btn-lg" type="button" data-action="stop" title="정지" aria-label="정지"><i class="bi bi-stop-fill" aria-hidden="true"></i></button>
-                <button class="btn btn-outline-light icon-btn icon-btn-lg" type="button" data-action="next" title="다음 곡" aria-label="다음 곡"><i class="bi bi-skip-forward-fill" aria-hidden="true"></i></button>
+              <div class="now-hero-controls" role="group" aria-label="재생 제어">
+                {{ transport(true) }}
+              </div>
+              <div class="source-line">
+                <i class="bi bi-music-note-list" aria-hidden="true"></i>
+                <span id="queue-source"></span><span id="queue-position"></span>
+                <span class="visually-hidden" id="mode-description" aria-live="polite"></span>
               </div>
             </div>
           </section>
 
-          <section class="panel d-flex flex-wrap align-items-center gap-3 mb-4" aria-label="전체 재생 및 재생 모드">
-            <button id="play-all-button" class="btn btn-primary" type="button"><i class="bi bi-play-fill" aria-hidden="true"></i><span>전체 재생</span></button>
-            <div class="form-check form-switch mb-0">
-              <input id="shuffle-toggle" class="form-check-input" type="checkbox" role="switch" aria-label="랜덤 셔플">
-              <label class="form-check-label" for="shuffle-toggle">랜덤 셔플</label>
-            </div>
-            <div class="d-flex align-items-center gap-2">
-              <label for="repeat-mode" class="small text-secondary mb-0">반복</label>
-              <select id="repeat-mode" class="form-select form-select-sm w-auto">
-                <option value="off">반복 끔</option>
-                <option value="all">전체 반복</option>
-                <option value="one">한 곡 반복</option>
-              </select>
-            </div>
-            <span id="playback-mode-summary" class="small text-secondary ms-auto" aria-live="polite">재생 설정 확인 중…</span>
-          </section>
+          <div class="row g-4">
+            <section class="col-lg-7" aria-labelledby="queue-heading">
+              <h3 id="queue-heading" class="section-title">
+                <span>재생 대기열 <small id="queue-count"></small></span>
+                <button class="btn btn-sm btn-ghost library-start" type="button" data-library="current" title="현재 재생 모드로 라이브러리 전체 재생" disabled><i class="bi bi-play-fill" aria-hidden="true"></i>전체 재생</button>
+              </h3>
+              <div id="current-queue" class="track-list" tabindex="0" aria-label="현재 재생 목록">대기열을 불러오는 중…</div>
+            </section>
 
-          <div class="row g-3">
-            <div class="col-lg-6">
-              <h3 class="section-title">다음 곡</h3>
-              <article class="panel up-next">
-                <span class="cover cover-lg" data-cover="next" aria-hidden="true"></span>
-                <div class="min-w-0">
-                  <p class="track-title" id="next-title">불러오는 중…</p>
-                  <p class="track-sub" id="next-artist">—</p>
-                </div>
-              </article>
-
-              <h3 class="section-title">재생기 연결</h3>
-              <article class="panel">
-                <p class="fw-bold mb-1" id="connection-title">연결 상태 확인 중…</p>
-                <p id="connection-description" class="small text-secondary mb-0">현재 연결된 재생 백엔드의 상태와 제어 결과를 이 화면에서 확인합니다.</p>
-              </article>
-            </div>
-
-            <div class="col-lg-6">
+            <div class="col-lg-5">
               <h3 class="section-title">운영 상태</h3>
               <section id="operations-card" class="panel ops-card" aria-label="운영 상태">
                 <div id="operations-status" class="ops-chips" aria-live="polite">
@@ -128,6 +113,11 @@
                   <button id="emergency-stop" class="btn btn-sm btn-danger" type="button"><i class="bi bi-exclamation-octagon-fill" aria-hidden="true"></i><span>비상 정지</span></button>
                   <button id="emergency-release" class="btn btn-sm btn-outline-light" type="button" disabled>비상 정지 해제</button>
                 </div>
+                <details class="device-details">
+                  <summary>재생기 연결</summary>
+                  <p class="fw-bold mt-2 mb-1" id="connection-title">연결 상태 확인 중…</p>
+                  <p id="connection-description" class="small text-secondary mb-0"></p>
+                </details>
                 <details class="ops-history mt-3">
                   <summary>최근 재생·제어 이력</summary>
                   <ul id="operations-history" class="small mt-2 mb-0"></ul>
@@ -175,11 +165,17 @@
                   <p id="playlist-hero-desc" class="text-secondary small mb-1"></p>
                   <span id="playlist-duration"></span>
                   <div class="playlist-actions">
-                    <button id="playlist-play-button" class="btn play-btn is-accent play-btn-lg" type="button" title="변경 내용을 저장하고 지금 재생" aria-label="변경 내용을 저장하고 지금 재생"><i class="bi bi-play-fill" aria-hidden="true"></i></button>
-                    <button id="playlist-save-button" class="btn btn-primary" type="button"><i class="bi bi-check2" aria-hidden="true"></i><span>순서 저장</span></button>
-                    <button id="playlist-activate-button" class="btn btn-outline-success" type="button"><i class="bi bi-pin-angle" aria-hidden="true"></i><span>기본 목록으로 지정</span></button>
-                    <button id="playlist-edit-button" class="btn btn-ghost icon-btn" type="button" title="이름·설명 수정" aria-label="이름·설명 수정"><i class="bi bi-pencil" aria-hidden="true"></i></button>
-                    <button id="playlist-delete-button" class="btn btn-ghost icon-btn" type="button" title="목록 삭제" aria-label="목록 삭제"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+                    <button id="playlist-play-button" class="btn play-btn is-accent play-btn-lg" type="button" title="순차 재생" aria-label="플레이리스트 순차 재생"><i class="bi bi-play-fill" aria-hidden="true"></i></button>
+                    <button id="playlist-shuffle-button" class="btn btn-ghost icon-btn icon-btn-lg" type="button" title="셔플 재생" aria-label="플레이리스트 셔플 재생"><i class="bi bi-shuffle" aria-hidden="true"></i></button>
+                    <button id="playlist-save-button" class="btn btn-sm btn-outline-light" type="button"><i class="bi bi-check2" aria-hidden="true"></i><span>순서 저장</span></button>
+                    <details class="playlist-more">
+                      <summary class="btn btn-ghost icon-btn" title="목록 관리" aria-label="목록 관리"><i class="bi bi-three-dots" aria-hidden="true"></i></summary>
+                      <div class="panel">
+                        <button id="playlist-activate-button" class="btn btn-ghost" type="button"><i class="bi bi-pin-angle" aria-hidden="true"></i>기본 목록으로 지정</button>
+                        <button id="playlist-edit-button" class="btn btn-ghost" type="button"><i class="bi bi-pencil" aria-hidden="true"></i>이름·설명 수정</button>
+                        <button id="playlist-delete-button" class="btn btn-ghost text-danger" type="button"><i class="bi bi-trash3" aria-hidden="true"></i>목록 삭제</button>
+                      </div>
+                    </details>
                     <span id="playlist-dirty-badge" class="status-pill is-warning d-none">저장되지 않은 변경 있음</span>
                   </div>
                 </div>
@@ -348,11 +344,15 @@
               <div>
                 <p class="eyebrow mb-0">LIBRARY</p>
                 <h2 id="media-library-heading">음원 라이브러리</h2>
-                <p class="page-desc">승인 후 확보 중인 곡과 검사가 끝난 재생 가능 음원을 한곳에서 봐요.</p>
+                <p class="page-desc" id="library-count">음원을 불러오는 중…</p>
               </div>
               <button id="media-refresh-button" class="btn btn-sm btn-ghost" type="button"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i><span>새로고침</span></button>
             </div>
-            <div class="list-head"><span class="track-rank">#</span><span class="flex-grow-1">곡 정보</span><span class="hide-xs">파일</span><span>상태</span></div>
+            <div class="library-actions">
+              <button class="btn btn-primary" type="button" data-library="all" disabled><i class="bi bi-play-fill" aria-hidden="true"></i>전체 재생</button>
+              <button class="btn btn-ghost" type="button" data-library="shuffle" disabled><i class="bi bi-shuffle" aria-hidden="true"></i>셔플 재생</button>
+            </div>
+            <div class="list-head"><span class="track-rank">#</span><span class="flex-grow-1">곡 정보</span><span class="hide-xs">파일</span><span>상태</span><span class="play-slot"></span></div>
             <div id="media-library-list" class="track-list" aria-live="polite"></div>
           </section>
         </div>
@@ -385,11 +385,7 @@
         <span id="state-badge" class="status-pill is-muted hide-xs" data-bind="state">정지</span>
       </div>
       <div class="player-center">
-        <div class="player-buttons">
-          <button class="btn btn-ghost icon-btn hide-sm" type="button" data-action="stop" title="정지" aria-label="정지"><i class="bi bi-stop-fill" aria-hidden="true"></i></button>
-          <button class="btn play-btn" type="button" data-action="play" data-role="play-toggle" aria-label="재생"><i class="bi bi-play-fill" aria-hidden="true"></i></button>
-          <button class="btn btn-ghost icon-btn" type="button" data-action="next" title="다음 곡" aria-label="다음 곡"><i class="bi bi-skip-forward-fill" aria-hidden="true"></i></button>
-        </div>
+        <div class="player-buttons">{{ transport() }}</div>
         <div class="player-progress">
           <span id="elapsed-time" data-bind="elapsed">0:00</span>
           <div class="progress" role="progressbar" aria-label="곡 재생 진행률">
@@ -406,6 +402,6 @@
     </footer>
 
     <script src="{{ url_for('static', path='/ui.js') }}?v=20261215-2" defer></script>
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261218-playback-1" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=integrated-player-2" defer></script>
   </body>
 </html>

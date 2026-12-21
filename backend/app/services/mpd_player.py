@@ -107,10 +107,17 @@ class MpdPlayer:
             status = client.status()
             current = client.currentsong()
             playlist = client.playlistinfo()
-        position = self._integer(status.get("song"), default=0)
-        next_position = self._integer(status.get("nextsong"), default=position + 1)
-        next_song = playlist[next_position] if 0 <= next_position < len(playlist) else {}
+        position = self._integer(status.get("song"), default=-1)
         repeat_mode = self._repeat_mode(status)
+        shuffled = status.get("random") == "1"
+        next_position = self._integer(status.get("nextsong"), default=-1)
+        if repeat_mode == "one":
+            next_position = position
+        elif next_position < 0 and not shuffled and position >= 0:
+            next_position = position + 1
+            if next_position == len(playlist) and repeat_mode == "all":
+                next_position = 0
+        next_song = playlist[next_position] if 0 <= next_position < len(playlist) else {}
         with self._state_lock:
             muted = self._muted
             current_track = self._track_info(current, status)
@@ -124,18 +131,34 @@ class MpdPlayer:
             "muted": muted,
             "connection": "mpd",
             "backend": "mpd",
-            "shuffle": status.get("random") == "1",
+            "shuffle": shuffled,
+            "queue_version": status.get("playlist"),
+            "current_index": position if 0 <= position < len(playlist) else None,
+            "next_index": next_position if next_song else None,
             "repeat_mode": repeat_mode,
             "queue_length": self._integer(status.get("playlistlength"), default=len(playlist)),
             "connected": True,
         }
 
-    def play(self) -> dict[str, Any]:
+    def queue(self) -> list[dict[str, Any]]:
+        with self._client() as client:
+            songs = client.playlistinfo()
+        with self._state_lock:
+            return [self._track_info(song, {}) for song in songs]
+
+    def previous(self) -> dict[str, Any]:
+        self._run_command("previous")
+        return self.status()
+
+    def play(self, position: int | None = None) -> dict[str, Any]:
         with self._client() as client:
             volume = self._integer(client.status().get("volume"), default=-1)
             if volume > self.settings.max_volume:
                 client.setvol(self.settings.max_volume)
-            client.play()
+            if position is None:
+                client.play()
+            else:
+                client.play(position)
         return self.status()
 
     def set_playback_options(self, shuffle: bool, repeat_mode: str) -> dict[str, Any]:

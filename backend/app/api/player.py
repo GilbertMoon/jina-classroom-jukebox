@@ -57,18 +57,19 @@ def run_player_command(command, *args):
         ) from exc
 
 
-def load_playlist_tracks(playlist: Playlist) -> None:
-    ordered_items = sorted(playlist.items, key=lambda item: item.position)
-    player.load_playlist(
-        PlayerTrack(
-            id=str(item.track.id),
-            title=item.track.title,
-            artist=item.track.artist_or_channel or "가수 미입력",
-            duration_seconds=item.track.duration_seconds or 0,
-            media_path=item.track.media_path,
-        )
-        for item in ordered_items
+def player_track(track: TrackModel) -> PlayerTrack:
+    return PlayerTrack(
+        id=str(track.id),
+        title=track.title,
+        artist=track.artist_or_channel or "가수 미입력",
+        duration_seconds=track.duration_seconds or 0,
+        media_path=track.media_path,
     )
+
+
+def playlist_tracks(playlist: Playlist) -> list[PlayerTrack]:
+    items = sorted(playlist.items, key=lambda item: item.position)
+    return [player_track(item.track) for item in items]
 
 
 def ready_player_tracks(db: Session) -> list[PlayerTrack]:
@@ -77,24 +78,36 @@ def ready_player_tracks(db: Session) -> list[PlayerTrack]:
         .where(
             TrackModel.media_status == MediaStatus.READY,
             TrackModel.media_path.is_not(None),
+            TrackModel.media_path != "",
         )
-        .order_by(TrackModel.title, TrackModel.id)
+        .order_by(TrackModel.created_at.desc(), TrackModel.id)
     ).all()
     if not tracks:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="재생 준비가 완료된 음원이 없습니다.",
-        )
-    return [
-        PlayerTrack(
-            id=str(track.id),
-            title=track.title,
-            artist=track.artist_or_channel or "가수 미입력",
-            duration_seconds=track.duration_seconds or 0,
-            media_path=track.media_path,
-        )
-        for track in tracks
-    ]
+        raise HTTPException(409, "재생 준비가 완료된 음원이 없습니다.")
+    return [player_track(track) for track in tracks]
+
+
+def start_queue(
+    db: Session,
+    tracks: list[PlayerTrack],
+    name: str,
+    track_id: UUID | None,
+    shuffle: bool | None,
+) -> dict[str, Any]:
+    """Called under playback_lock. Validate selection before replacing the queue."""
+    position = None
+    if track_id is not None:
+        position = next((i for i, t in enumerate(tracks) if t.id == str(track_id)), None)
+        if position is None:
+            raise HTTPException(409, "목록에 재생 가능한 곡이 없습니다. 새로고침해 주세요.")
+    run_player_command(player.load_playlist, tracks, name)
+    if shuffle is not None:
+        state = run_player_command(player.status)
+        if state.get("shuffle", False) != shuffle:
+            run_player_command(player.set_playback_options, shuffle, state["repeat_mode"])
+    if is_emergency_stopped(db):
+        raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
+    return enrich_player_status(run_player_command(player.play, position), db)
 
 
 def enrich_player_status(state: dict[str, Any], db: Session) -> dict[str, Any]:
@@ -113,6 +126,7 @@ def enrich_player_status(state: dict[str, Any], db: Session) -> dict[str, Any]:
         track = db.get(TrackModel, track_uuid)
         if track is None:
             continue
+        track_info["id"] = str(track.id)
         if track_info.get("title") in ("", stem, "재생 중인 곡 없음"):
             track_info["title"] = track.title
         if (
@@ -128,6 +142,7 @@ class PlayerAction(StrEnum):
     PAUSE = "pause"
     STOP = "stop"
     NEXT = "next"
+    PREVIOUS = "previous"
 
 
 class ControlRequest(BaseModel):
@@ -152,18 +167,22 @@ class PlaybackOptionsRequest(BaseModel):
 
 
 @router.post("/play-all")
-def play_all_tracks(user: AdminUserWithCsrf, db: DatabaseSession):
+def play_all_tracks(
+    user: AdminUserWithCsrf,
+    db: DatabaseSession,
+    track_id: UUID | None = None,
+    shuffle: bool | None = None,
+):
     with playback_lock:
         if is_emergency_stopped(db):
             raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
         tracks = ready_player_tracks(db)
-        run_player_command(player.load_playlist, tracks)
-        result = enrich_player_status(run_player_command(player.play), db)
+        result = start_queue(db, tracks, "전체 음원", track_id, shuffle)
     db.add(
         ControlAuditLog(
             admin_id=user.id,
             action="player.play_all",
-            payload={"track_count": len(tracks)},
+            payload={"track_count": len(tracks), "start_track": str(track_id) if track_id else None},
         )
     )
     db.commit()
@@ -263,6 +282,30 @@ def read_status(user: CurrentUser, db: Session = Depends(get_db)):
     return enrich_player_status(run_player_command(player.status), db)
 
 
+@router.get("/queue")
+def read_queue(user: AdminUser, db: DatabaseSession):
+    with playback_lock:
+        tracks = run_player_command(player.queue)
+        name = player.queue_name
+    # MPD can keep its queue after the web process has lost its in-memory labels.
+    paths = [item["media_path"] for item in tracks if item.get("media_path")]
+    metadata = {
+        track.media_path: track
+        for track in db.scalars(select(TrackModel).where(TrackModel.media_path.in_(paths)))
+    }
+    items = []
+    for item in tracks:
+        track = metadata.get(item.get("media_path"))
+        items.append({
+            "id": str(track.id) if track else item["id"],
+            "title": track.title if track else item["title"],
+            "artist": (track.artist_or_channel if track else None) or item["artist"],
+            "duration_seconds": item["duration_seconds"] or (track.duration_seconds if track else 0),
+            "youtube_video_id": track.youtube_video_id if track else None,
+        })
+    return {"name": name, "items": items}
+
+
 @router.get("/health")
 def player_health(user: CurrentUser):
     try:
@@ -291,13 +334,14 @@ def control_player(
         PlayerAction.PAUSE: player.pause,
         PlayerAction.STOP: player.stop,
         PlayerAction.NEXT: player.next,
+        PlayerAction.PREVIOUS: player.previous,
     }
     with playback_lock:
         if request.action != PlayerAction.STOP and is_emergency_stopped(db):
             raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
         if request.action == PlayerAction.PLAY and player.backend_name == "mpd":
             current_status = run_player_command(player.status)
-            if not current_status.get("current_track", {}).get("media_path"):
+            if not current_status.get("queue_length"):
                 active_playlist = db.scalar(
                     select(Playlist)
                     .options(
@@ -306,9 +350,13 @@ def control_player(
                     .where(Playlist.is_active.is_(True))
                 )
                 if active_playlist is not None and active_playlist.items:
-                    run_player_command(load_playlist_tracks, active_playlist)
+                    run_player_command(
+                        player.load_playlist, playlist_tracks(active_playlist), active_playlist.name
+                    )
                 else:
-                    run_player_command(player.load_playlist, ready_player_tracks(db))
+                    run_player_command(player.load_playlist, ready_player_tracks(db), "전체 음원")
+        if request.action == PlayerAction.PLAY and is_emergency_stopped(db):
+            raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
         result = enrich_player_status(run_player_command(actions[request.action]), db)
     db.add(
         ControlAuditLog(
