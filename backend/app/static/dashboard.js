@@ -1867,6 +1867,7 @@ const historyLabels = {
   "player.vote_skip": "학생 스킵 투표로 다음 곡 재생",
   "player.song_deleted": "관리자가 노래를 삭제했어요",
   "player.song_disliked": "아쉬워요가 많이 모여서 노래를 삭제했어요",
+  "player.song_withdrawn": "신청한 사람이 노래를 뺐어요",
 };
 const operationsCard = document.querySelector("#operations-card");
 const emergencyStop = document.querySelector("#emergency-stop");
