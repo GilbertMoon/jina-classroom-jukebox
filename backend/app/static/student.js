@@ -16,7 +16,7 @@ const previewCover = document.querySelector("#preview-cover");
 const previewCaption = document.querySelector("#preview-caption");
 const miniPlayer = document.querySelector("#mini-player");
 const skipButton = document.querySelector("#skip-vote");
-const dislikeNowButton = document.querySelector("#dislike-now");
+const nowReactionsBox = document.querySelector("#now-reactions");
 
 const statusLabels = {
   PENDING: "승인 대기",
@@ -283,8 +283,8 @@ async function sendDislike(trackId, title, disliked) {
 
 /* 좋아요 · 아쉬워요: 누르면 켜지고 다시 누르면 꺼지고, 하나를 누르면 다른 하나는 꺼짐.
    내가 신청한 곡은 이미 좋아요 한 명으로 세어져 있어 눌러 둔 채로 둠 */
-function makeReactions(item) {
-  const heart = makeButton("btn btn-sm heart-btn", "heart", `${item.like_count}`);
+function makeReactions(item, heartLabel = "") {
+  const heart = makeButton("btn btn-sm heart-btn", "heart", `${heartLabel}${item.like_count}`);
   const icon = heart.querySelector(".bi");
   const count = heart.querySelector("span");
   const dislike = makeButton("btn btn-sm dislike-btn", "heartbreak", "아쉬워요");
@@ -293,7 +293,8 @@ function makeReactions(item) {
     like_count: likeCount, liked_by_me: liked, disliked_by_me: disliked, dislike_count: dislikeCount,
   }) {
     icon.className = `bi bi-${liked ? "heart-fill" : "heart"}`;
-    count.textContent = String(likeCount);
+    count.textContent = `${heartLabel}${likeCount}`;
+    heart.disabled = item.requested_by_me;
     heart.classList.toggle("is-liked", liked);
     heart.setAttribute("aria-pressed", String(liked));
     heart.title = item.requested_by_me
@@ -305,13 +306,20 @@ function makeReactions(item) {
   }
 
   paint(item);
-  heart.disabled = item.requested_by_me;
   let saving = false;
+
+  // 다른 사람이 누른 것 반영. 내가 누른 것을 저장하는 중이면 그 결과를 기다림
+  function update({ requested_by_me, like_count, liked_by_me, disliked_by_me, dislike_count }) {
+    if (saving) return;
+    Object.assign(item, { requested_by_me, like_count, liked_by_me, disliked_by_me, dislike_count });
+    paint(item);
+  }
 
   // 바로 바뀌어 보이게 하고, 순서는 다음에 새로고침할 때 바꿔서 누른 곡이 갑자기 움직이지 않게 함
   async function save(liked, disliked, send) {
     if (saving) return;
     saving = true;
+    skipOlderStatus();
     const dislikeCount = item.dislike_count === null
       ? null : item.dislike_count + Number(disliked) - Number(item.disliked_by_me);
     paint({
@@ -327,12 +335,13 @@ function makeReactions(item) {
         disliked_by_me: disliked, dislike_count: dislikeCount,
       });
       if (saved.removed) await loadCommunityRequests();
-      loadNowPlaying();
     } catch (error) {
       showMessage(error.message);
     } finally {
       paint(item);
       saving = false;
+      skipOlderStatus();
+      loadNowPlaying();
     }
   }
 
@@ -351,10 +360,14 @@ function makeReactions(item) {
   const reactions = document.createElement("div");
   reactions.className = "reactions";
   reactions.append(heart, dislike);
-  return reactions;
+  return { element: reactions, update };
 }
 
+/* 지금 나오는 노래의 반응이 바뀌면 목록에 있는 같은 노래도 함께 바꾸려고 기억해 둠 */
+const communityReactions = new Map();
+
 function renderCommunityList(items) {
+  communityReactions.clear();
   if (!items.length) {
     communityList.replaceChildren(makeEmpty("fire", "아직 신청곡이 없어요. 첫 번째로 신청해 보세요!"));
     return;
@@ -373,11 +386,13 @@ function renderCommunityList(items) {
     statusLine.className = "mt-1";
     statusLine.append(makeText("span", `request-status-${item.status.toLowerCase()}`, statusLabels[item.status] || item.status));
 
+    const reactions = makeReactions(item);
+    communityReactions.set(item.track_id, reactions);
     row.append(
       rank,
       makeCover(item.title, youtubeIdFromUrl(item.youtube_url)),
       makeTrackMain(item.title, item.artist_or_channel || "가수·채널 미입력", statusLine),
-      makeReactions(item),
+      reactions.element,
     );
     return row;
   }));
@@ -438,34 +453,39 @@ skipButton.addEventListener("click", async () => {
   }
 });
 
-/* 지금 나오는 노래의 아쉬워요 */
-let nowDislike = null;
+/* 지금 나오는 노래의 좋아요 · 아쉬워요 */
+let nowReactions = null;
 
-function renderNowDislike(dislike, title, counts) {
-  nowDislike = dislike && { ...dislike, title };
-  dislikeNowButton.classList.toggle("d-none", !dislike);
-  if (!dislike) return;
-  const count = counts ? counts[dislike.track_id] || 0 : null;
-  paintDislike(dislikeNowButton, dislike.disliked_by_me, dislike.requested_by_me, count);
+function renderNowReactions(reactions, title) {
+  if (reactions && nowReactions?.trackId === reactions.track_id) {
+    nowReactions.update(reactions);
+  } else {
+    nowReactions = reactions && {
+      trackId: reactions.track_id,
+      ...makeReactions({ ...reactions, title }, "좋아요 "),
+    };
+    nowReactionsBox.replaceChildren(...(nowReactions ? [nowReactions.element] : []));
+  }
+  if (reactions) communityReactions.get(reactions.track_id)?.update(reactions);
 }
 
-dislikeNowButton.addEventListener("click", async () => {
-  dislikeNowButton.disabled = true;
-  try {
-    await sendDislike(nowDislike.track_id, nowDislike.title, !nowDislike.disliked_by_me);
-  } catch (error) {
-    showMessage(error.message);
-  } finally {
-    dislikeNowButton.disabled = false;
-    await Promise.all([loadNowPlaying(), loadCommunityRequests()]);
-  }
-});
+/* 늦게 도착한 옛 상태가 새 화면을 덮지 않게, 물어본 순서를 세어 둠 */
+let statusAsked = 0;
+let statusShown = 0;
+
+function skipOlderStatus() {
+  statusShown = statusAsked + 1;
+}
 
 const playStateLabels = { playing: "지금 교실에서 재생 중", paused: "잠깐 멈춤" };
 
 async function loadNowPlaying() {
+  statusAsked += 1;
+  const turn = statusAsked;
   try {
     const state = await apiRequest("/api/player/status");
+    if (turn < statusShown) return;
+    statusShown = turn;
     const track = state.current_track;
     const active = (state.playback_state === "playing" || state.playback_state === "paused") && track?.title;
     miniPlayer.classList.toggle("d-none", !active);
@@ -473,7 +493,7 @@ async function loadNowPlaying() {
     document.body.classList.toggle("is-playing", state.playback_state === "playing");
     if (!active) return;
     renderSkipVote(state.skip_vote, state.playback_state === "playing");
-    renderNowDislike(state.dislike, track.title, state.dislike_counts);
+    renderNowReactions(state.reactions, track.title);
     miniPlayer.querySelector('[data-bind="state"]').textContent = playStateLabels[state.playback_state];
     miniPlayer.querySelector('[data-bind="track-title"]').textContent = track.title;
     miniPlayer.querySelector('[data-bind="track-artist"]').textContent = track.artist || "";
@@ -487,6 +507,7 @@ async function loadNowPlaying() {
       : 0;
     miniPlayer.querySelector('[data-bind="progress"]').style.width = `${progress}%`;
   } catch {
+    if (turn < statusShown) return;
     miniPlayer.classList.add("d-none");
     document.body.classList.remove("has-mini-player");
   }
@@ -591,4 +612,11 @@ loadRequests();
 loadWishList();
 loadCommunityRequests();
 loadNowPlaying();
-window.setInterval(loadNowPlaying, 10000);
+
+/* 친구들이 누른 좋아요와 투표가 바로 보이게 자주 읽고, 화면을 안 보고 있을 때는 쉼 */
+window.setInterval(() => {
+  if (!document.hidden) loadNowPlaying();
+}, 3000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) loadNowPlaying();
+});

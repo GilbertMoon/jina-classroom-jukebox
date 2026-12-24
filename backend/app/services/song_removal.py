@@ -86,15 +86,6 @@ def remove_song(
     schedule_runner.accept_removed_track(track_id)
 
 
-def dislike_counts(db: Session) -> dict[UUID, int]:
-    """Count dislikes per song. Only administrators may see the result."""
-    return dict(
-        db.execute(
-            select(TrackDislike.track_id, func.count()).group_by(TrackDislike.track_id)
-        ).tuples().all()
-    )
-
-
 def remove_if_disliked(db: Session, track_id: UUID) -> bool:
     """Remove a song that gathered enough dislikes. Call under playback_lock."""
     dislikes = db.scalar(

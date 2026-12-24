@@ -2064,9 +2064,10 @@ section[id] { scroll-margin-top: 1rem; }
   bottom: 1rem;
   box-shadow: var(--shadow);
   display: flex;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
   left: 50%;
-  max-width: 30rem;
+  max-width: 34rem;
   overflow: hidden;
   padding: 0.6rem 1rem 0.75rem 0.6rem;
   position: fixed;
@@ -2074,6 +2075,33 @@ section[id] { scroll-margin-top: 1rem; }
   width: calc(100% - 2rem);
   z-index: 1036;
 }
+
+/* 카드가 좁으면 노래 제목이 잘리지 않게 버튼만 아랫줄로 내려감 */
+.mini-player > .min-w-0 { flex: 999 1 10rem; }
+.mini-actions { display: flex; flex: 1 0 auto; gap: 0.5rem; }
+.mini-actions .skip-btn { flex: 1 1 auto; }
+
+.now-reactions { flex: 2 1 auto; }
+.now-reactions:empty { display: none; }
+.now-reactions .reactions { gap: 0.4rem; }
+.now-reactions .btn {
+  --bs-btn-bg: rgba(255, 255, 255, 0.06);
+  --bs-btn-disabled-bg: rgba(255, 255, 255, 0.03);
+  align-items: center;
+  border-radius: 0.8rem;
+  display: inline-flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  font-size: 0.7rem;
+  font-weight: 700;
+  gap: 0.1rem;
+  justify-content: center;
+  line-height: 1.2;
+  min-width: 3.6rem;
+  padding: 0.25rem 0.4rem;
+  white-space: nowrap;
+}
+.now-reactions .btn .bi { font-size: 1.05rem; line-height: 1; }
 
 .mini-player .track-title { font-size: 0.88rem; }
 .mini-player .track-sub { font-size: 0.75rem; }
@@ -2098,7 +2126,7 @@ section[id] { scroll-margin-top: 1rem; }
   right: 0;
 }
 
-.student-body.has-mini-player .student-main { padding-bottom: 7rem; }
+.student-body.has-mini-player .student-main { padding-bottom: 10rem; }
 
 /* 관리자가 노래 신청 화면을 볼 때: 왼쪽 메뉴가 그대로 있고 아래 재생 막대만 없음 */
 .student-body.is-admin { --player-h: 0rem; }

@@ -199,8 +199,9 @@ def test_eighth_dislike_removes_the_song_and_approval_brings_it_back() -> None:
     assert before["dislike_count"] is None and before["disliked_by_me"] is True
     assert "dislike_counts" not in playing
     assert counted == (7, 7, {str(songs["A"]): 7})
-    assert playing["dislike"] == {
-        "track_id": str(songs["A"]), "disliked_by_me": True, "requested_by_me": False,
+    assert playing["reactions"] == {
+        "track_id": str(songs["A"]), "requested_by_me": False, "like_count": 1,
+        "liked_by_me": False, "disliked_by_me": True, "dislike_count": None,
     }
     assert still_there == ["A", "B"]
     assert eighth.json()["removed"] is True
@@ -242,6 +243,49 @@ def test_like_and_dislike_replace_each_other() -> None:
     assert (own.status_code, unknown.status_code) == (409, 404)
     with session() as db:
         assert db.scalar(select(func.count()).select_from(TrackDislike)) == 0
+
+
+def test_everyone_sees_reactions_to_the_current_song() -> None:
+    songs = add_playlist(["A", "B"])
+    add_request(songs["A"])
+    add_listener()
+
+    def base(name: str) -> str:
+        return f"/api/requests/tracks/{songs[name]}"
+
+    async def reactions(client):
+        return (await client.get("/api/player/status")).json()["reactions"]
+
+    async def scenario():
+        async with as_admin() as admin, as_student() as student, signed_in(*LISTENER) as listener:
+            await admin.post(f"/api/playlists/{songs['playlist']}/play")
+            await listener.put(f"{base('A')}/like")
+            liked = [await reactions(client) for client in (listener, student, admin)]
+            await listener.put(f"{base('A')}/dislike")
+            disliked = [await reactions(client) for client in (listener, student, admin)]
+            # B 는 신청 없이 올린 곡
+            await admin.post("/api/player/control", json={"action": "next"})
+            untouched = await reactions(listener)
+            saved = await listener.put(f"{base('B')}/like")
+            return liked, disliked, untouched, saved, await reactions(student)
+
+    liked, disliked, untouched, saved, seen = asyncio.run(scenario())
+    fields = ("requested_by_me", "like_count", "liked_by_me", "disliked_by_me", "dislike_count")
+
+    def pick(item):
+        return tuple(item[field] for field in fields)
+
+    assert [pick(item) for item in liked] == [
+        (False, 2, True, False, None), (True, 2, True, False, None), (False, 2, False, False, 0),
+    ]
+    assert [pick(item) for item in disliked] == [
+        (False, 1, False, True, None), (True, 1, True, False, None), (False, 1, False, False, 1),
+    ]
+    assert (untouched["track_id"], pick(untouched)) == (
+        str(songs["B"]), (False, 0, False, False, None)
+    )
+    assert saved.json()["like_count"] == 1
+    assert pick(seen) == (False, 1, False, False, None)
 
 
 def test_disliked_request_without_audio_leaves_the_list() -> None:
