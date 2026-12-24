@@ -1731,20 +1731,33 @@ section[id] { scroll-margin-top: 1rem; }
   position: relative;
 }
 
-.url-bar .bi-youtube {
-  color: #ff4d4d;
+/* 주소 칸 맨 앞의 YouTube 바로가기 */
+.url-shortcut {
+  align-items: center;
+  background: #d9252a;
+  border-radius: 999px;
+  color: #fff;
+  display: flex;
   font-size: 1.3rem;
-  left: 1rem;
-  pointer-events: none;
+  height: 2.75rem;
+  justify-content: center;
+  left: 0.3rem;
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
+  transition: background-color 0.15s ease;
+  width: 2.75rem;
+  z-index: 1;
 }
+
+.url-shortcut:hover { background: #ef3a3f; color: #fff; }
+.url-shortcut:active { background: #b81d22; }
+.url-shortcut:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
 
 .url-bar .form-control {
   border-radius: 999px;
   font-size: 1rem;
-  padding: 0.85rem 1.1rem 0.85rem 3rem;
+  padding: 0.85rem 1rem 0.85rem 3.6rem;
 }
 
 .request-form-actions {
