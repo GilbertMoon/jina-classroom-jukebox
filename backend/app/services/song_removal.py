@@ -24,33 +24,42 @@ logger = logging.getLogger(__name__)
 DISLIKES_TO_REMOVE = 8
 
 
-def take_out_of_queue(item_id: str, *, keep_current: bool = False) -> bool:
-    """Remove a song from the player queue. Call under playback_lock.
+def take_out_of_queue(*item_ids: str, keep_current: bool = False) -> bool:
+    """Remove songs from the player queue. Call under playback_lock.
 
     With keep_current, a song that already started plays on to its end.
     """
-    kept = None
-    if keep_current:
-        state = player.status()
-        if state["playback_state"] != PlaybackState.STOPPED:
-            kept = state["current_index"]
+    state = player.status()
+    current = state["current_index"]
     positions = [
         position
         for position, item in enumerate(player.queue())
-        if queued_track_id(item) == item_id and position != kept
+        if queued_track_id(item) in item_ids
     ]
+    is_leaving = current in positions
+    if is_leaving:
+        # The playing song goes last, so that the player moves on only once.
+        positions.remove(current)
     for position in reversed(positions):
         player.remove(position)
+    if is_leaving and not (keep_current and state["playback_state"] != PlaybackState.STOPPED):
+        player.remove(current - sum(position < current for position in positions))
+        return True
     return bool(positions)
 
 
-def remove_song(
-    db: Session, track_id: UUID, *, action: str, reason: str, admin_id: UUID | None = None
-) -> None:
-    """Take a song out of every playlist and close its requests.
+def drop_song(
+    db: Session,
+    track_id: UUID,
+    *,
+    reason: str,
+    admin_id: UUID | None = None,
+    keep_pending: bool = False,
+) -> Track:
+    """Take a song out of every playlist and close its requests, without committing.
 
     The audio file stays, so an administrator can restore the song or approve a new
-    request for it. Call under playback_lock.
+    request for it. With keep_pending, requests that still wait for a review stay open.
     """
     track = db.get(Track, track_id, with_for_update=True, populate_existing=True)
     # Wait for an administrator who is saving one of these playlists right now.
@@ -60,9 +69,12 @@ def remove_song(
         .with_for_update()
     ).all()
     db.execute(delete(PlaylistItem).where(PlaylistItem.track_id == track_id))
+    open_statuses = [RequestStatus.APPROVED]
+    if not keep_pending:
+        open_statuses.append(RequestStatus.PENDING)
     db.execute(
         update(SongRequest)
-        .where(SongRequest.track_id == track_id, SongRequest.status != RequestStatus.REJECTED)
+        .where(SongRequest.track_id == track_id, SongRequest.status.in_(open_statuses))
         .values(
             status=RequestStatus.REJECTED,
             reject_reason=reason,
@@ -75,6 +87,14 @@ def remove_song(
         track.media_status = MediaStatus.BLOCKED
     elif track.media_status == MediaStatus.PENDING_ACQUISITION:
         track.media_status = MediaStatus.NOT_AVAILABLE
+    return track
+
+
+def remove_song(
+    db: Session, track_id: UUID, *, action: str, reason: str, admin_id: UUID | None = None
+) -> None:
+    """Drop one song and write it to the history. Call under playback_lock."""
+    track = drop_song(db, track_id, reason=reason, admin_id=admin_id)
     db.add(
         ControlAuditLog(
             admin_id=admin_id,

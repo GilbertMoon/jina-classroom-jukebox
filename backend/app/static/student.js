@@ -155,6 +155,7 @@ bindSongMetadata(
 /* ---------- 내 신청 ---------- */
 
 function requestStatus(item) {
+  if (item.taken_off) return makeStatus("빠진 노래", "is-muted");
   if (item.status === "APPROVED" && item.media_status === "READY") return makeStatus("재생 준비 완료", "is-success");
   if (item.status === "APPROVED") return makeStatus("승인 · 음원 준비 중", "is-info");
   return makeText("span", `request-status-${item.status.toLowerCase()}`, statusLabels[item.status] || item.status);
@@ -209,7 +210,8 @@ function renderRequests(items) {
     const body = document.createElement("div");
     body.className = "track-card-body";
     if (item.comment) body.append(makeNote("chat-quote-fill", `내 메모 · ${item.comment}`));
-    if (item.reject_reason) body.append(makeNote("x-octagon-fill", `반려 사유 · ${item.reject_reason}`, "danger"));
+    if (item.taken_off) body.append(makeNote("info-circle", item.reject_reason));
+    else if (item.reject_reason) body.append(makeNote("x-octagon-fill", `반려 사유 · ${item.reject_reason}`, "danger"));
     if (item.status === "PENDING") {
       const cancel = makeButton("btn btn-sm btn-outline-danger mt-2 d-flex", "x-lg", "신청 취소");
       cancel.addEventListener("click", async () => {
