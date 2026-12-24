@@ -2003,7 +2003,50 @@ section[id] { scroll-margin-top: 1rem; }
 
 .heart-btn .bi { font-size: 1.15rem; }
 
-/* 관리자가 신청 화면에 들어왔을 때만 보이는 돌아가기 버튼 */
+.reactions {
+  align-items: center;
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.15rem;
+}
+
+.dislike-btn {
+  --bs-btn-color: var(--text-muted);
+  --bs-btn-border-color: transparent;
+  --bs-btn-hover-color: var(--text);
+  --bs-btn-hover-bg: rgba(255, 255, 255, 0.08);
+  --bs-btn-hover-border-color: transparent;
+  --bs-btn-active-color: #ffb27a;
+  --bs-btn-active-bg: rgba(255, 178, 122, 0.18);
+  --bs-btn-active-border-color: transparent;
+  --bs-btn-disabled-color: var(--text-muted);
+  --bs-btn-disabled-border-color: transparent;
+  --bs-btn-disabled-opacity: 0.45;
+  align-items: center;
+  display: inline-flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  font-weight: 700;
+  gap: 0.1rem;
+  justify-content: center;
+  line-height: 1.2;
+  min-height: 2.75rem;
+  min-width: 3.1rem;
+  padding: 0.25rem 0.35rem;
+  white-space: nowrap;
+}
+
+.dislike-btn .bi { font-size: 1.05rem; line-height: 1; }
+.dislike-btn.is-disliked { --bs-btn-color: #ffb27a; --bs-btn-hover-color: #ffb27a; }
+
+/* 관리자에게만 보이는 아쉬워요 개수 */
+.dislike-count { color: #ffb27a; font-weight: 700; white-space: nowrap; }
+
+/* 지금 재생 목록의 삭제 버튼 */
+.queue-delete { flex-shrink: 0; min-height: 2.25rem; white-space: nowrap; }
+.queue-delete:hover { color: #ff8a8a; }
+
 /* 학생 화면: 지금 교실에서 나오는 곡 (떠 있는 작은 카드) */
 .mini-player {
   align-items: center;
@@ -2279,7 +2322,27 @@ section[id] { scroll-margin-top: 1rem; }
 
 @media (max-width: 575.98px) {
   .track-card-body { margin-left: 0; }
-  .skip-btn { flex-direction: column; gap: 0; }
+  .skip-btn { flex-direction: column; gap: 0; padding-inline: 0.55rem; }
+  .mini-player { gap: 0.5rem; padding-right: 0.6rem; }
+  .mini-label { letter-spacing: 0; white-space: nowrap; }
+  .mini-label .eq { display: none; }
+  .mini-label [data-bind="state"] { overflow: hidden; text-overflow: ellipsis; }
+  /* 좋아요도 아쉬워요처럼 아이콘 아래에 숫자를 두어 제목 자리를 넓힘 */
+  .reactions { gap: 0; }
+  #community-list .track-row { gap: 0.5rem; padding-inline: 0.2rem; }
+  .heart-btn {
+    align-items: center;
+    display: inline-flex;
+    flex-direction: column;
+    font-size: 0.7rem;
+    gap: 0.1rem;
+    justify-content: center;
+    line-height: 1.2;
+    min-width: 2.75rem;
+    padding: 0.25rem;
+  }
+  .heart-btn .bi { font-size: 1.05rem; line-height: 1; }
+  .dislike-btn { min-width: 2.75rem; padding-inline: 0.25rem; }
   .track-row { gap: 0.7rem; }
   .track-card .cover-lg { --size: 3rem; }
   .request-form-actions .btn { flex: 1 1 100%; }
@@ -2315,7 +2378,8 @@ section[id] { scroll-margin-top: 1rem; }
   .now-hero-controls .play-btn { height: 3rem; width: 3rem; }
   .stop-button { margin: 0; }
   .playlist-queue .track-meta, #media-library-list .track-rank, #panel-media .track-rank,
-  #current-queue .track-rank { display: none; }
+  #current-queue :is(.track-rank, .track-meta) { display: none; }
+  .queue-delete { padding-inline: 0.35rem; }
   #media-library-list .track-row, .playlist-queue .track-row { gap: 0.35rem; padding-inline: 0; }
   .playlist-queue .track-actions { gap: 0; }
   .playlist-queue .track-rank { display: none; }

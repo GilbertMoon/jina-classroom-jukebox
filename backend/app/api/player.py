@@ -21,9 +21,11 @@ from backend.app.models import (
     PlaybackEvent,
     Playlist,
     PlaylistItem,
+    SongRequest,
     Track as TrackModel,
+    TrackDislike,
 )
-from backend.app.models.entities import MediaStatus, UserRole
+from backend.app.models.entities import MediaStatus, RequestStatus, UserRole
 from backend.app.services.emergency import (
     is_emergency_stopped, playback_lock, set_emergency_stopped,
 )
@@ -43,6 +45,7 @@ from backend.app.services.request_line import (
 )
 from backend.app.services.scheduler import job_scheduler
 from backend.app.services.skip_vote import skip_vote
+from backend.app.services.song_removal import dislike_counts, remove_song, take_out_of_queue
 
 
 router = APIRouter(prefix="/api/player", tags=["player"])
@@ -290,11 +293,39 @@ def update_emergency(request: EmergencyRequest, user: AdminUserWithCsrf, db: Dat
     return {"emergency_stopped": False}
 
 
+def dislike_state(db: Session, song: str, user_id: UUID) -> dict[str, Any] | None:
+    """Tell a listener only about their own dislike, not how many there are."""
+    try:
+        track = db.get(TrackModel, UUID(song))
+    except ValueError:
+        return None
+    if track is None or track.media_status != MediaStatus.READY:
+        return None
+    return {
+        "track_id": song,
+        "disliked_by_me": db.scalar(
+            select(TrackDislike.id).where(
+                TrackDislike.track_id == track.id, TrackDislike.user_id == user_id
+            )
+        ) is not None,
+        "requested_by_me": db.scalar(
+            select(SongRequest.id).where(
+                SongRequest.track_id == track.id,
+                SongRequest.user_id == user_id,
+                SongRequest.status != RequestStatus.REJECTED,
+            )
+        ) is not None,
+    }
+
+
 @router.get("/status")
 def read_status(user: CurrentUser, db: Session = Depends(get_db)):
     state = enrich_player_status(run_player_command(player.status), db)
     song = queued_track_id(state["current_track"])
     state["skip_vote"] = {"song": song, **skip_vote.observe(song, state, user.id)}
+    state["dislike"] = dislike_state(db, song, user.id)
+    if user.role == UserRole.ADMIN:
+        state["dislike_counts"] = dislike_counts(db)
     return state
 
 
@@ -346,7 +377,7 @@ def read_queue(user: AdminUser, db: DatabaseSession):
     for item in tracks:
         track = metadata.get(item.get("media_path"))
         items.append({
-            "id": str(track.id) if track else item["id"],
+            "id": queued_track_id(item),
             "request_priority": item["priority"],
             "title": track.title if track else item["title"],
             "artist": (track.artist_or_channel if track else None) or item["artist"],
@@ -354,6 +385,27 @@ def read_queue(user: AdminUser, db: DatabaseSession):
             "youtube_video_id": track.youtube_video_id if track else None,
         })
     return {"name": name, "items": items}
+
+
+@router.delete("/queue/{item_id}")
+def delete_queued_song(item_id: str, user: AdminUserWithCsrf, db: DatabaseSession):
+    """Delete a song from what is playing now and from every playlist."""
+    with playback_lock:
+        if not run_player_command(take_out_of_queue, item_id):
+            raise HTTPException(404, "이미 재생 목록에 없는 노래입니다.")
+        try:
+            track = db.get(TrackModel, UUID(item_id))
+        except ValueError:
+            track = None
+        if track is not None:
+            remove_song(
+                db,
+                track.id,
+                action="player.song_deleted",
+                reason="관리자가 재생 목록에서 삭제했어요.",
+                admin_id=user.id,
+            )
+        return enrich_player_status(run_player_command(player.status), db)
 
 
 @router.get("/health")
@@ -390,7 +442,7 @@ def control_player(
     with playback_lock:
         if request.action != PlayerAction.STOP and is_emergency_stopped(db):
             raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
-        if request.action == PlayerAction.PLAY and player.backend_name == "mpd":
+        if request.action == PlayerAction.PLAY:
             current_status = run_player_command(player.status)
             if not current_status.get("queue_length"):
                 active_playlist = db.scalar(

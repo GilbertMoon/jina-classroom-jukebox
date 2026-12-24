@@ -142,6 +142,25 @@ async def list_media_library(user: AdminUser, db: DatabaseSession):
     ]
 
 
+@router.post("/{track_id}/restore", status_code=status.HTTP_204_NO_CONTENT)
+def restore_deleted_song(track_id: UUID, user: AdminUserWithCsrf, db: DatabaseSession):
+    """Make a deleted song playable again. Its audio file was never removed."""
+    track = db.get(Track, track_id, with_for_update=True)
+    if track is None:
+        raise HTTPException(status_code=404, detail="곡을 찾을 수 없습니다.")
+    if track.media_status != MediaStatus.BLOCKED:
+        raise HTTPException(status_code=409, detail="삭제한 곡만 되살릴 수 있습니다.")
+    track.media_status = MediaStatus.READY
+    db.add(
+        ControlAuditLog(
+            admin_id=user.id,
+            action="media.restore",
+            payload={"track_id": str(track.id), "title": track.title},
+        )
+    )
+    db.commit()
+
+
 def hash_and_size(path: Path) -> tuple[str, int]:
     digest = hashlib.sha256()
     size_bytes = 0

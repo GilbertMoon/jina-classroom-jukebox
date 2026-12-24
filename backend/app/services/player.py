@@ -33,6 +33,9 @@ class PlayerConfigurationError(PlayerError):
     """Raised when player paths or settings are unsafe or invalid."""
 
 
+NO_TRACK = Track(None, "재생 중인 곡 없음", "가수 미입력", 0)
+
+
 def line_priority(rank: int) -> int:
     """MPD priorities are 1 to 255 and the highest plays first."""
     return max(1, 255 - rank)
@@ -49,6 +52,7 @@ class PlayerBackend(Protocol):
     def previous(self) -> dict[str, Any]: ...
     def queue(self) -> list[dict[str, Any]]: ...
     def line_up(self, tracks: list[Track], shuffle: bool) -> None: ...
+    def remove(self, position: int) -> None: ...
     def set_volume(self, volume: int) -> dict[str, Any]: ...
     def set_muted(self, muted: bool) -> dict[str, Any]: ...
 
@@ -107,6 +111,8 @@ class FakePlayer:
             self._restart_clock(overtime if self._state == PlaybackState.PLAYING else 0)
 
     def _move_to_next(self) -> None:
+        if not self._playlist:
+            return
         if self._current_index + 1 < len(self._playlist):
             self._current_index += 1
         elif self._repeat_mode == "all":
@@ -136,8 +142,10 @@ class FakePlayer:
 
     def status(self) -> dict[str, Any]:
         self._finish_ended_tracks()
-        current_track = self._playlist[self._current_index]
-        if self._repeat_mode == "one":
+        current_track = self._current_track() or NO_TRACK
+        if not self._playlist:
+            next_track = NO_TRACK
+        elif self._repeat_mode == "one":
             next_track = current_track
         elif self._current_index + 1 < len(self._playlist):
             next_track = self._playlist[self._current_index + 1]
@@ -158,12 +166,17 @@ class FakePlayer:
             "repeat_mode": self._repeat_mode,
             "queue_length": len(self._playlist),
             "queue_version": str(self._queue_version),
-            "current_index": self._current_index,
+            "current_index": self._current_index if self._playlist else None,
             "next_index": self._playlist.index(next_track) if next_track.id is not None else None,
             "connected": True,
         }
 
+    def _current_track(self) -> Track | None:
+        return self._playlist[self._current_index] if self._playlist else None
+
     def play(self, position: int | None = None) -> dict[str, Any]:
+        if not self._playlist:
+            return self.status()
         if position is not None:
             selected = self._source_playlist[position]
             self._apply_order(selected)
@@ -181,7 +194,7 @@ class FakePlayer:
         ]
 
     def line_up(self, tracks: list[Track], shuffle: bool) -> None:
-        current = self._playlist[self._current_index]
+        current = self._current_track()
         lined_up = {track.id for track in tracks}
         rest = [track for track in self._source_playlist if track.id not in lined_up]
         behind = rest.index(current) + 1 if current in rest else 0
@@ -189,6 +202,29 @@ class FakePlayer:
         self._priority = {track.id: line_priority(i) for i, track in enumerate(tracks)}
         self._shuffle = shuffle
         self._apply_order(current)
+
+    def remove(self, position: int) -> None:
+        self._finish_ended_tracks()
+        removed = self._playlist[position]
+        self._priority.pop(removed.id, None)
+        self._source_playlist = tuple(t for t in self._source_playlist if t != removed)
+        self._playlist = (*self._playlist[:position], *self._playlist[position + 1:])
+        self._queue_version += 1
+        if position < self._current_index:
+            self._current_index -= 1
+        elif position == self._current_index:
+            self._restart_clock()
+            at_end = position == len(self._playlist)
+            if at_end:
+                self._current_index = 0
+            if (
+                not self._playlist
+                or self._state == PlaybackState.PAUSED
+                or (at_end and self._repeat_mode == "off")
+            ):
+                self._state = PlaybackState.STOPPED
+            elif self._state == PlaybackState.PLAYING:
+                self._start_current_track()
 
     def _start_current_track(self) -> None:
         """A song leaves the line when its turn comes, as it does in MPD."""
@@ -198,7 +234,7 @@ class FakePlayer:
     def previous(self) -> dict[str, Any]:
         if self._current_index > 0:
             self._current_index -= 1
-        elif self._repeat_mode == "all":
+        elif self._repeat_mode == "all" and self._playlist:
             self._current_index = len(self._playlist) - 1
         self._restart_clock()
         return self.status()
@@ -209,7 +245,7 @@ class FakePlayer:
         self._repeat_mode = repeat_mode
         if self._shuffle != shuffle:
             self._shuffle = shuffle
-            self._apply_order(self._playlist[self._current_index])
+            self._apply_order(self._current_track())
         return self.status()
 
     def pause(self) -> dict[str, Any]:
@@ -300,6 +336,10 @@ class PlayerManager:
     def line_up(self, tracks: list[Track], shuffle: bool) -> None:
         """Play these songs in order right after the current one, which keeps playing."""
         self._backend.line_up(tracks, shuffle)
+
+    def remove(self, position: int) -> None:
+        """Take one song out of the queue. When it is playing, the next song starts."""
+        self._backend.remove(position)
 
     def set_playback_options(self, shuffle: bool, repeat_mode: str) -> dict[str, Any]:
         return self._backend.set_playback_options(shuffle, repeat_mode)

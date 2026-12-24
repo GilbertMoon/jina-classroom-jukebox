@@ -245,7 +245,7 @@ function renderQueue(state) {
     return;
   }
   if (!queueSnapshot) return;
-  const key = `${current}:${next}:${state.playback_state}:${state.repeat_mode}:${state.shuffle}`;
+  const key = `${current}:${next}:${state.playback_state}:${state.repeat_mode}:${state.shuffle}:${JSON.stringify(dislikeCounts)}`;
   if (key === queueDisplayKey) return;
   queueDisplayKey = key;
   elements.queue.classList.toggle("is-shuffled", state.shuffle);
@@ -261,11 +261,16 @@ function renderQueue(state) {
       row.setAttribute("aria-current", "true");
       rank.replaceChildren(makeIcon(state.playback_state === "playing" ? "soundwave" : "music-note-beamed"));
     }
-    row.append(rank, makeCover(track.title, thumbByTrack.get(String(track.id)), "sm"),
-      makeTrackMain(track.title, track.artist));
+    const main = makeTrackMain(track.title, track.artist);
+    const dislikes = dislikeCounts[track.id];
+    if (dislikes) main.querySelector(".track-sub").prepend(makeDislikeCount(dislikes), " · ");
+    row.append(rank, makeCover(track.title, thumbByTrack.get(String(track.id)), "sm"), main);
     if (waiting.includes(index)) row.append(makeText("span", "queue-request", `신청곡 ${waiting.indexOf(index) + 1}`));
     if (index === next) row.append(makeText("span", "queue-next", next === current ? "다시 재생" : "다음 곡"));
-    row.append(makeText("span", "track-meta", track.duration_seconds ? formatTime(track.duration_seconds) : "—"));
+    row.append(
+      makeText("span", "track-meta", track.duration_seconds ? formatTime(track.duration_seconds) : "—"),
+      makeQueueDelete(track),
+    );
     return row;
   });
   // MPD only reveals the next shuffled song. Requests play first, and the remaining
@@ -290,11 +295,38 @@ function renderQueue(state) {
   }
 }
 
+/* 아쉬워요 개수는 관리자에게만 옴. 재생 버튼을 누른 응답에는 없어서 마지막 값을 기억해 둠 */
+let dislikeCounts = {};
+
+function makeDislikeCount(count) {
+  const label = makeText("span", "dislike-count", "");
+  label.append(makeIcon("heartbreak-fill", "me-1"), `아쉬워요 ${count}`);
+  return label;
+}
+
+function makeQueueDelete(track) {
+  const button = makeButton("btn btn-sm btn-ghost queue-delete", "trash3", "삭제", `'${track.title}' 삭제`);
+  button.addEventListener("click", async () => {
+    if (!window.confirm(`'${track.title}' 노래를 삭제할까요?\n\n지금 재생과 모든 플레이리스트에서 빠져요.\n실수로 지웠으면 「음원 라이브러리」에서 되살릴 수 있어요.`)) return;
+    button.disabled = true;
+    try {
+      render(await request(`/api/player/queue/${encodeURIComponent(track.id)}`, { method: "DELETE" }));
+      showNotice(`'${track.title}' 노래를 삭제했어요.`);
+      await Promise.all([loadMediaLibrary(), loadReviewList(), reloadPlaylistsKeepingEdits()]);
+    } catch (error) {
+      showError(error);
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
 function render(state) {
   lastPlayerState = {
     ...state,
     current_track: { ...state.current_track },
   };
+  if (state.dislike_counts) dislikeCounts = state.dislike_counts;
   renderConnection(state.backend || state.connection || "fake", state.connected !== false);
   if (progressStalled) {
     elements.connectionBadge.className = "status-pill is-warning";
@@ -574,6 +606,7 @@ function renderReviewList(items = reviewItems) {
     if (item.like_count) {
       requesters.append(" · ", makeIcon("heart-fill", "text-danger me-1"), `좋아요 ${item.like_count}`);
     }
+    if (item.dislike_count) requesters.append(" · ", makeDislikeCount(item.dislike_count));
 
     const row = makeRow();
     row.append(
@@ -814,7 +847,7 @@ function placedMessage(result) {
   return parts.length ? ` ${parts.join(" ")}` : "";
 }
 
-/* 저장하지 않은 편집은 남기고, 저절로 담긴 곡만 뒤에 붙임 */
+/* 저장하지 않은 편집은 남기고, 그 사이 저절로 담긴 곡은 붙이고 삭제된 곡은 뺌 */
 async function reloadPlaylistsKeepingEdits() {
   const playlistId = selectedPlaylistId;
   const savedIds = currentPlaylist()?.items.map((item) => item.id) || [];
@@ -822,7 +855,8 @@ async function reloadPlaylistsKeepingEdits() {
   await loadPlaylistBuilder(playlistId);
   if (!edited || selectedPlaylistId !== playlistId) return;
   const added = editingTrackIds.filter((id) => !savedIds.includes(id) && !edited.includes(id));
-  editingTrackIds = [...edited, ...added];
+  const existing = tracksById();
+  editingTrackIds = [...edited.filter((id) => existing.has(id)), ...added];
   renderPlaylistEditor();
 }
 
@@ -855,7 +889,7 @@ const mediaStatusLabels = {
   PENDING_ACQUISITION: ["음원 확보 대기", "is-warning"],
   PROCESSING: ["처리 중", "is-info"],
   FAILED: ["처리 실패", "is-danger"],
-  BLOCKED: ["차단됨", "is-danger"],
+  BLOCKED: ["삭제한 노래", "is-muted"],
   NOT_AVAILABLE: ["음원 없음", "is-muted"],
 };
 
@@ -873,6 +907,22 @@ function playable(item) {
 function trackPlayButton(title, onPlay) {
   const button = makeButton("btn btn-ghost icon-btn track-play", "play-fill", "", `${title}부터 재생`);
   button.addEventListener("click", () => onPlay(button));
+  return button;
+}
+
+function makeRestoreButton(item) {
+  const button = makeButton("btn btn-sm btn-outline-light", "arrow-counterclockwise", "되살리기");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await request(`/api/media/${item.track_id}/restore`, { method: "POST" });
+      showNotice(`'${item.title}' 노래를 되살렸어요. 플레이리스트에는 다시 담아 주세요.`);
+      await Promise.all([loadMediaLibrary(), reloadPlaylistsKeepingEdits()]);
+    } catch (error) {
+      showError(error);
+      button.disabled = false;
+    }
+  });
   return button;
 }
 
@@ -907,7 +957,7 @@ function renderMediaLibrary() {
       status,
       playable(item)
         ? trackPlayButton(item.title, (button) => playLibrary(button, item.track_id))
-        : makeText("span", "play-slot", ""),
+        : item.status === "BLOCKED" ? makeRestoreButton(item) : makeText("span", "play-slot", ""),
     );
     return row;
   }));
@@ -1815,6 +1865,8 @@ const operationsHistory = document.querySelector("#operations-history");
 const historyLabels = {
   "player.sound_reconnected": "소리가 멈춰서 스피커를 다시 연결했어요",
   "player.vote_skip": "학생 스킵 투표로 다음 곡 재생",
+  "player.song_deleted": "관리자가 노래를 삭제했어요",
+  "player.song_disliked": "아쉬워요가 많이 모여서 노래를 삭제했어요",
 };
 const operationsCard = document.querySelector("#operations-card");
 const emergencyStop = document.querySelector("#emergency-stop");
