@@ -15,7 +15,7 @@ from backend.app.models import (
     TrackDislike,
 )
 from backend.app.models.entities import MediaStatus, RequestStatus, utc_now
-from backend.app.services.player import PlayerError, player
+from backend.app.services.player import PlaybackState, PlayerError, player
 from backend.app.services.request_line import queued_track_id
 from backend.app.services.scheduler import schedule_runner
 
@@ -24,12 +24,20 @@ logger = logging.getLogger(__name__)
 DISLIKES_TO_REMOVE = 8
 
 
-def take_out_of_queue(item_id: str) -> bool:
-    """Remove a song from the player queue. Call under playback_lock."""
+def take_out_of_queue(item_id: str, *, keep_current: bool = False) -> bool:
+    """Remove a song from the player queue. Call under playback_lock.
+
+    With keep_current, a song that already started plays on to its end.
+    """
+    kept = None
+    if keep_current:
+        state = player.status()
+        if state["playback_state"] != PlaybackState.STOPPED:
+            kept = state["current_index"]
     positions = [
         position
         for position, item in enumerate(player.queue())
-        if queued_track_id(item) == item_id
+        if queued_track_id(item) == item_id and position != kept
     ]
     for position in reversed(positions):
         player.remove(position)

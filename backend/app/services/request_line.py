@@ -128,6 +128,11 @@ def join_request_line(db: Session, track_id: UUID) -> bool:
         return True
 
 
+def leave_request_line(db: Session, track_id: str) -> None:
+    """Forget a waiting request, so the next one in line does not bring it back."""
+    _save(db, [waiting for waiting in _read(db) if waiting != track_id])
+
+
 def load_queue(
     db: Session,
     tracks: list[PlayerTrack],
