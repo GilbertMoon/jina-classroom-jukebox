@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 
+from backend.app.api.player import run_player_command
 from backend.app.auth_dependencies import (
     AdminUser,
     AdminUserWithCsrf,
@@ -20,7 +21,12 @@ from backend.app.models import ControlAuditLog, SongRequest, Track, TrackDislike
 from backend.app.models.entities import MediaStatus, RequestStatus, UserRole, utc_now
 from backend.app.services.auto_playlist import PlacedTrack, place_ready_track
 from backend.app.services.emergency import playback_lock
-from backend.app.services.song_removal import dislike_counts, remove_if_disliked
+from backend.app.services.song_removal import (
+    dislike_counts,
+    remove_if_disliked,
+    remove_song,
+    take_out_of_queue,
+)
 from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
 
 
@@ -87,6 +93,11 @@ class TrackDislikeResponse(TrackLikeResponse):
 
     disliked_by_me: bool
     removed: bool = False
+
+
+class WithdrawnRequestResponse(BaseModel):
+    # 다른 사람도 신청한 곡이면 내 신청만 빠지고 노래는 남음
+    removed: bool
 
 
 class AdminSongRequestResponse(SongRequestResponse):
@@ -465,6 +476,52 @@ async def cancel_song_request(
         )
     db.delete(song_request)
     db.commit()
+
+
+@router.post("/{request_id}/withdraw", response_model=WithdrawnRequestResponse)
+def withdraw_song_request(request_id: UUID, user: UserWithCsrf, db: DatabaseSession):
+    """승인된 내 신청을 거두고, 나만 신청한 곡이면 관리자가 삭제한 것처럼 모든 목록에서 뺌."""
+    user_id = user.id
+    with playback_lock:
+        song_request = db.scalar(
+            select(SongRequest)
+            .where(SongRequest.id == request_id, SongRequest.user_id == user_id)
+            .with_for_update()
+        )
+        if song_request is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="신청곡을 찾을 수 없습니다."
+            )
+        if song_request.status != RequestStatus.APPROVED:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="승인된 신청곡만 뺄 수 있습니다.",
+            )
+        track_id = song_request.track_id
+        wanted_by_others = db.scalar(
+            select(SongRequest.id)
+            .where(
+                SongRequest.track_id == track_id,
+                SongRequest.user_id != user_id,
+                SongRequest.status != RequestStatus.REJECTED,
+            )
+            .limit(1)
+        ) is not None
+        if not wanted_by_others:
+            # 재생기에 연결할 수 없으면 신청도 그대로 두어 다시 뺄 수 있게 함
+            run_player_command(take_out_of_queue, str(track_id))
+        db.delete(song_request)
+        db.flush()
+        if wanted_by_others:
+            db.commit()
+        else:
+            remove_song(
+                db,
+                track_id,
+                action="player.song_withdrawn",
+                reason="신청한 사람이 노래를 뺐어요.",
+            )
+    return WithdrawnRequestResponse(removed=not wanted_by_others)
 
 
 @router.get("", response_model=list[AdminSongRequestResponse])

@@ -160,6 +160,29 @@ function requestStatus(item) {
   return makeText("span", `request-status-${item.status.toLowerCase()}`, statusLabels[item.status] || item.status);
 }
 
+/* 승인된 내 신청곡 빼기: 지금 나오는 노래여도 뺄 수 있고, 그때는 다음 노래로 넘어감 */
+function makeWithdraw(item) {
+  const button = makeButton("btn btn-sm btn-outline-danger mt-2 d-flex", "trash3", "노래 빼기");
+  button.addEventListener("click", async () => {
+    if (!window.confirm(`'${item.title}' 노래를 뺄까요?\n\n재생 목록에서 빠지고, 지금 나오는 중이면 다음 노래로 넘어가요.\n다시 들으려면 새로 신청해야 해요.`)) return;
+    button.disabled = true;
+    try {
+      const { removed } = await apiRequest(`/api/requests/${item.id}/withdraw`, { method: "POST" });
+      showMessage(
+        removed
+          ? `'${item.title}' 노래를 뺐어요.`
+          : "내 신청만 뺐어요. 다른 친구도 신청한 노래라서 계속 나와요.",
+        "success",
+      );
+      await Promise.all([loadRequests(), loadCommunityRequests(), loadNowPlaying()]);
+    } catch (error) {
+      showMessage(error.message);
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
 function renderRequests(items) {
   updateCount("mine", items.length);
   if (!items.length) {
@@ -201,6 +224,7 @@ function renderRequests(items) {
       });
       body.append(cancel);
     }
+    if (item.status === "APPROVED") body.append(makeWithdraw(item));
     if (body.childElementCount) card.append(body);
     return card;
   }));
