@@ -258,6 +258,12 @@ async def create_song_request(
         notify_song_request,
         f"{song_request.id}|{song_request.created_at.isoformat()}",
         track.title,
+        needs_download=(
+            is_ytdlp_enabled()
+            and track.source_url is not None
+            and track.media_path is None
+            and track.media_status not in (MediaStatus.READY, MediaStatus.PROCESSING)
+        ),
     )
     return response_from_model(song_request)
 

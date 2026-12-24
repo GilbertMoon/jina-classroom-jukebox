@@ -14,11 +14,24 @@ from starlette.concurrency import run_in_threadpool
 from backend.app.api.song_requests import ReviewDecision, ReviewSongRequest, apply_song_review
 from backend.app.database import SessionLocal
 from backend.app.models import SongRequest, User
-from backend.app.models.entities import RequestStatus, UserRole
+from backend.app.models.entities import MediaStatus, RequestStatus, UserRole
 from backend.app.services.slack import send_slack_message
 
 router = APIRouter(prefix="/api/slack", tags=["Slack"])
 logger = logging.getLogger(__name__)
+
+
+def approval_result(song: SongRequest) -> str:
+    track = song.track
+    if track.media_status == MediaStatus.READY:
+        status = "음원 준비 완료"
+    elif track.media_status == MediaStatus.PROCESSING:
+        status = "음원 다운로드 중"
+    elif track.media_error or track.media_status == MediaStatus.FAILED:
+        status = "음원 다운로드 실패 · 관리자 페이지에서 확인해 주세요."
+    else:
+        status = "음원 등록 대기 중"
+    return f"{track.title[:300]} · 승인 완료 · {status}"
 
 
 async def approve_in_background(
@@ -31,32 +44,42 @@ async def approve_in_background(
             return
         tasks = BackgroundTasks()
         try:
-            await apply_song_review(
+            review = await apply_song_review(
                 request_id, ReviewSongRequest(decision=ReviewDecision.APPROVE),
                 admin, db, tasks, expected_created_at=requested_at,
             )
-            result = "주크박스에서 신청곡을 승인했어요."
         except HTTPException as exc:
             if exc.status_code not in (404, 409):
                 raise
-            song_request = db.get(SongRequest, request_id)
-            if (
-                song_request is not None
-                and song_request.created_at == requested_at
-                and song_request.status == RequestStatus.APPROVED
-            ):
-                result = "주크박스에서 신청곡을 승인했어요."
-            else:
-                result = "이미 처리됐거나 더 이상 승인 대기 중인 신청곡이 아니에요."
+            db.rollback()
+        else:
+            if review.media_status == MediaStatus.PROCESSING and tasks.tasks:
+                await update_approval_message(
+                    channel, message_ts, f"{review.title[:300]} · 승인 완료 · 음원 다운로드 중"
+                )
 
-        # Slack already acknowledged the click. Finish the same post-review
-        # tasks as the web handler before closing this database session.
+        # Re-read after the normal web review tasks, including on duplicate clicks.
         await tasks()
+        db.expire_all()
+        song_request = db.get(SongRequest, request_id)
+        if (
+            song_request is not None
+            and song_request.created_at == requested_at
+            and song_request.status == RequestStatus.APPROVED
+        ):
+            result = approval_result(song_request)
+        else:
+            result = "이미 처리됐거나 더 이상 승인 대기 중인 신청곡이 아니에요."
 
+    await update_approval_message(channel, message_ts, result)
+
+
+async def update_approval_message(channel: str, message_ts: str, result: str) -> None:
     await run_in_threadpool(send_slack_message, "chat.update", {
         "channel": channel,
         "ts": message_ts,
         "text": result,
+        "mrkdwn": False,
         "blocks": [{"type": "section", "text": {"type": "plain_text", "text": result}}],
     })
 
@@ -96,14 +119,22 @@ async def slack_actions(request: Request, tasks: BackgroundTasks) -> Response:
     except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
         raise HTTPException(400) from exc
 
-    if (
-        payload.get("type") != "block_actions"
-        or payload.get("team", {}).get("id") != team
-        or payload.get("channel", {}).get("id") != channel
-        or payload.get("user", {}).get("id") != approver
-        or action.get("action_id") != "approve_song_request"
-        or not isinstance(message_ts, str)
-    ):
+    def matches_id(field: str, expected_id: str) -> bool:
+        item = payload.get(field)
+        return isinstance(item, dict) and item.get("id") == expected_id
+
+    checks = {
+        "type": payload.get("type") == "block_actions",
+        "team": matches_id("team", team),
+        "channel": matches_id("channel", channel),
+        "approver": matches_id("user", approver),
+        "action": action.get("action_id") == "approve_song_request",
+        "message_ts": isinstance(message_ts, str) and bool(message_ts),
+    }
+    failed = [name for name, valid in checks.items() if not valid]
+    if failed:
+        # Never log Slack payloads, response URLs, identifiers or signatures.
+        logger.warning("Slack approval rejected: mismatch=%s", ",".join(failed))
         raise HTTPException(403)
 
     tasks.add_task(approve_in_background, request_id, created_at, admin_id, channel, message_ts)

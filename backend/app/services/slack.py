@@ -25,7 +25,7 @@ def send_slack_message(method: str, payload: dict) -> None:
         logger.warning("Slack request failed: %s", method)
 
 
-def notify_song_request(action_value: str, title: str) -> None:
+def notify_song_request(action_value: str, title: str, *, needs_download: bool = False) -> None:
     channel = os.getenv("SLACK_CHANNEL_ID")
     if not channel:
         return
@@ -37,7 +37,10 @@ def notify_song_request(action_value: str, title: str) -> None:
             "type": "actions",
             "elements": [{
                 "type": "button",
-                "text": {"type": "plain_text", "text": "승인"},
+                "text": {
+                    "type": "plain_text",
+                    "text": "승인 및 다운로드" if needs_download else "승인",
+                },
                 "action_id": "approve_song_request",
                 "value": action_value,
                 "style": "primary",

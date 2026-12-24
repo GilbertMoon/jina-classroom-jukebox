@@ -38,10 +38,10 @@ ALSA 사운드카드(우분투 서버) 순서이고, 장치가 없으면 소리 
 
 1. Slack 앱에 봇 권한 `chat:write`를 부여하고 설치한 뒤 알림을 받을 비공개 채널에 앱을 추가합니다.
 2. 운영 서버의 `.env`에 `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID`, `SLACK_TEAM_ID`, `SLACK_SIGNING_SECRET`을 넣습니다. 승인 담당자의 Slack 사용자 ID와 주크박스 관리자 UUID를 각각 `SLACK_APPROVER_USER_ID`, `SLACK_APPROVER_ADMIN_ID`에 넣습니다.
-3. 저장소 루트에서 `docker compose up -d --build --no-deps app`을 실행해 웹 앱을 갱신합니다. 외부 HTTPS 주소가 웹 앱으로 연결되어 있다면 Slack 앱의 **Interactivity & Shortcuts**에서 Request URL을 `https://<주크박스 도메인>/api/slack/actions`로 지정합니다.
+3. 저장소 루트에서 `docker compose up -d --build --no-deps app`을 실행해 웹 앱을 갱신합니다. 외부 HTTPS 주소가 웹 앱으로 연결되어 있다면 Slack 앱의 **Socket Mode**를 끄고 **Interactivity & Shortcuts**에서 Interactivity를 켠 뒤 Request URL을 `https://<주크박스 도메인>/api/slack/actions`로 지정합니다.
 4. 테스트 신청을 추가해 채널에 알림이 도착하는지 확인한 뒤 Slack에서 승인하고 웹 승인함에서 상태를 확인합니다.
 
-새 신청 알림에는 곡 제목만 포함합니다. 같은 곡의 **함께 신청**은 별도 알림을 보내지 않습니다. Slack 발송 실패는 서버 로그에 남으며 신청은 웹에서 계속 확인할 수 있습니다.
+새 신청 알림에는 곡 제목과 승인 버튼이 표시됩니다. 자동 다운로드가 켜져 있고 음원이 필요한 곡에는 **승인 및 다운로드**가 표시됩니다. 승인 후 같은 메시지에서 음원 준비 상태를 확인할 수 있습니다. 같은 곡의 **함께 신청**은 별도 알림을 보내지 않습니다. Slack 발송 실패는 서버 로그에 남으며 신청은 웹에서 계속 확인할 수 있습니다.
 
 ### 관리자 페이지 접속
 
