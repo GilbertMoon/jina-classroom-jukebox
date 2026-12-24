@@ -61,6 +61,8 @@ class SongRequestResponse(BaseModel):
     status: RequestStatus
     media_status: MediaStatus
     reject_reason: str | None
+    # 반려가 아니라, 승인된 뒤에 자정 정리나 아쉬워요로 저절로 빠진 신청
+    taken_off: bool
     created_at: datetime
 
 
@@ -140,6 +142,9 @@ def response_from_model(song_request: SongRequest) -> SongRequestResponse:
         status=song_request.status,
         media_status=track.media_status,
         reject_reason=song_request.reject_reason,
+        taken_off=(
+            song_request.status == RequestStatus.REJECTED and song_request.reviewed_by is None
+        ),
         created_at=song_request.created_at,
     )
 

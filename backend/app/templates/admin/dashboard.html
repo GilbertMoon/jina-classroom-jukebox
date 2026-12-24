@@ -79,6 +79,7 @@
                 <button class="btn btn-sm btn-ghost library-start" type="button" data-library="current" title="현재 재생 모드로 라이브러리 전체 재생" disabled><i class="bi bi-play-fill" aria-hidden="true"></i>전체 재생</button>
               </h3>
               <p class="small text-secondary mb-2">「대기열에서 빼기」는 이번 재생에서만 빠지고, 「삭제」는 모든 플레이리스트에서도 빠져요.</p>
+              <p class="small text-secondary mb-2"><i class="bi bi-moon-stars me-1" aria-hidden="true"></i>매일 자정에 좋아요 많은 10곡만 남겨요. 아직 나오지 않은 새 신청곡은 그대로 있어요.</p>
               <div id="current-queue" class="track-list" tabindex="0" aria-label="현재 재생 목록">대기열을 불러오는 중…</div>
             </section>
 
@@ -388,6 +389,6 @@
     </footer>
 
     <script src="{{ url_for('static', path='/ui.js') }}?v=20261221-song" defer></script>
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261224-45" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261224-48" defer></script>
   </body>
 </html>

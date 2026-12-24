@@ -227,6 +227,9 @@ def run_schedule_tick() -> None:
 
 
 def start_schedule_service() -> None:
+    # Imported here because the cleanup itself uses schedule_runner.
+    from backend.app.services.nightly_cleanup import run_nightly_cleanup
+
     if job_scheduler.running:
         return
     interval = max(1, int(os.getenv("SCHEDULER_INTERVAL_SECONDS", "1")))
@@ -248,6 +251,17 @@ def start_schedule_service() -> None:
         replace_existing=True,
         coalesce=True,
         max_instances=1,
+    )
+    # Checked every minute, so a server that was off at midnight catches up.
+    job_scheduler.add_job(
+        run_nightly_cleanup,
+        "cron",
+        minute="*",
+        id="jukebox-nightly-cleanup",
+        replace_existing=True,
+        coalesce=True,
+        max_instances=1,
+        misfire_grace_time=30,
     )
     job_scheduler.start()
 

@@ -656,7 +656,9 @@ function renderReviewList(items = reviewItems) {
     row.append(
       makeCover(item.title, item.youtube_video_id, "lg"),
       makeTrackMain(item.title, item.artist_or_channel || "가수·채널 미입력", requesters),
-      makeText("span", `request-status-${item.status.toLowerCase()}`, reviewStatusLabels[item.status] || item.status),
+      item.taken_off
+        ? makeStatus("빠진 노래", "is-muted")
+        : makeText("span", `request-status-${item.status.toLowerCase()}`, reviewStatusLabels[item.status] || item.status),
     );
     card.append(row);
 
@@ -668,7 +670,8 @@ function renderReviewList(items = reviewItems) {
     body.append(linkLine);
 
     if (item.comment) body.append(makeNote("chat-quote-fill", item.comment));
-    if (item.reject_reason) body.append(makeNote("x-octagon-fill", `반려 사유 · ${item.reject_reason}`, "danger"));
+    if (item.taken_off) body.append(makeNote("info-circle", item.reject_reason));
+    else if (item.reject_reason) body.append(makeNote("x-octagon-fill", `반려 사유 · ${item.reject_reason}`, "danger"));
 
     if (item.status === "PENDING") {
       const approve = makeButton("btn btn-sm btn-success", "check-lg", "승인");
@@ -997,7 +1000,7 @@ const mediaStatusLabels = {
   PENDING_ACQUISITION: ["음원 확보 대기", "is-warning"],
   PROCESSING: ["처리 중", "is-info"],
   FAILED: ["처리 실패", "is-danger"],
-  BLOCKED: ["삭제한 노래", "is-muted"],
+  BLOCKED: ["빠진 노래", "is-muted"],
   NOT_AVAILABLE: ["음원 없음", "is-muted"],
 };
 
@@ -1977,6 +1980,7 @@ const historyLabels = {
   "player.song_disliked": "아쉬워요가 많이 모여서 노래를 삭제했어요",
   "player.song_taken_out": "관리자가 이번 대기열에서 노래를 뺐어요",
   "player.song_withdrawn": "신청한 사람이 노래를 뺐어요",
+  "player.nightly_cleanup": "자정 정리로 좋아요 많은 10곡만 남겼어요",
 };
 const operationsCard = document.querySelector("#operations-card");
 const emergencyStop = document.querySelector("#emergency-stop");
