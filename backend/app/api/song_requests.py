@@ -23,9 +23,9 @@ from backend.app.models import ControlAuditLog, SongRequest, Track, TrackDislike
 from backend.app.models.entities import MediaStatus, RequestStatus, UserRole, utc_now
 from backend.app.services.auto_playlist import PlacedTrack, place_ready_track
 from backend.app.services.emergency import playback_lock
+from backend.app.services.reactions import dislike_counts, load_likers, supporters
 from backend.app.services.slack import notify_song_request
 from backend.app.services.song_removal import (
-    dislike_counts,
     remove_if_disliked,
     remove_song,
     take_out_of_queue,
@@ -142,24 +142,6 @@ def response_from_model(song_request: SongRequest) -> SongRequestResponse:
         reject_reason=song_request.reject_reason,
         created_at=song_request.created_at,
     )
-
-
-def load_likers(db, track_ids) -> dict[UUID, set[UUID]]:
-    likers: dict[UUID, set[UUID]] = {}
-    for track_id, user_id in db.execute(
-        select(TrackLike.track_id, TrackLike.user_id).where(
-            TrackLike.track_id.in_(track_ids)
-        )
-    ):
-        likers.setdefault(track_id, set()).add(user_id)
-    return likers
-
-
-def supporters(group: list[SongRequest], likers: set[UUID]) -> set[UUID]:
-    """신청했거나 좋아요를 누른 사람. 둘 다 한 사람도 한 번만 셉니다."""
-    return likers | {
-        item.user_id for item in group if item.status != RequestStatus.REJECTED
-    }
 
 
 def admin_response_from_model(
@@ -361,10 +343,13 @@ async def like_track(track_id: UUID, user: UserWithCsrf, db: DatabaseSession):
         .limit(1)
     )
     if requested is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="신청곡 목록에 없는 곡입니다.",
-        )
+        # 신청 없이 관리자가 올린 곡도 지금 나오는 노래에서 누를 수 있음
+        track = db.get(Track, track_id)
+        if track is None or track.media_status != MediaStatus.READY:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="목록에 없는 곡입니다.",
+            )
     user_id = user.id
     _clear_reaction(db, TrackDislike, track_id, user_id)
     already = db.scalar(
