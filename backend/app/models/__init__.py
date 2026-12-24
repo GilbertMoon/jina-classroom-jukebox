@@ -9,6 +9,7 @@ from backend.app.models.entities import (
     SongRequest,
     SystemSetting,
     Track,
+    TrackLike,
     User,
     WishListItem,
 )
@@ -24,6 +25,7 @@ __all__ = [
     "SongRequest",
     "SystemSetting",
     "Track",
+    "TrackLike",
     "User",
     "WishListItem",
 ]

@@ -1749,24 +1749,29 @@ section[id] { scroll-margin-top: 1rem; }
   position: relative;
 }
 
-/* 주소 칸 맨 앞의 YouTube 바로가기 */
+/* 주소 칸 맨 앞의 YouTube 노래 찾기 버튼 */
 .url-shortcut {
   align-items: center;
   background: #d9252a;
   border-radius: 999px;
   color: #fff;
   display: flex;
-  font-size: 1.3rem;
+  font-size: 0.92rem;
+  font-weight: 700;
+  gap: 0.4rem;
   height: 2.75rem;
   justify-content: center;
   left: 0.3rem;
   position: absolute;
   top: 50%;
+  text-decoration: none;
   transform: translateY(-50%);
   transition: background-color 0.15s ease;
-  width: 2.75rem;
+  width: 7.25rem;
   z-index: 1;
 }
+
+.url-shortcut .bi { font-size: 1.25rem; line-height: 1; }
 
 .url-shortcut:hover { background: #ef3a3f; color: #fff; }
 .url-shortcut:active { background: #b81d22; }
@@ -1775,7 +1780,7 @@ section[id] { scroll-margin-top: 1rem; }
 .url-bar .form-control {
   border-radius: 999px;
   font-size: 1rem;
-  padding: 0.85rem 1rem 0.85rem 3.6rem;
+  padding: 0.85rem 1rem 0.85rem 8.2rem;
 }
 
 /* YouTube 노래 찾기 칸 */
@@ -1986,13 +1991,16 @@ section[id] { scroll-margin-top: 1rem; }
   --bs-btn-disabled-opacity: 1;
 }
 
-.heart-btn.is-closed { --bs-btn-disabled-color: var(--text-faint); }
+.heart-btn.is-liked { --bs-btn-color: var(--pink); }
 
 .heart-btn {
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
-  min-width: 3.5rem;
+  min-height: 2.75rem;
+  min-width: 3.75rem;
 }
+
+.heart-btn .bi { font-size: 1.15rem; }
 
 /* 학생 화면: 지금 교실에서 나오는 곡 (떠 있는 작은 카드) */
 .mini-player {

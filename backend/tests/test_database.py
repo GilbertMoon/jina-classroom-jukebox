@@ -21,6 +21,7 @@ EXPECTED_TABLES = {
     "schedules",
     "requests",
     "system_settings",
+    "track_likes",
     "tracks",
     "users",
     "wish_list_items",

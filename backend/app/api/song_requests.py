@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -15,7 +15,7 @@ from backend.app.auth_dependencies import (
     StudentUser,
     StudentUserWithCsrf,
 )
-from backend.app.models import ControlAuditLog, SongRequest, Track
+from backend.app.models import ControlAuditLog, SongRequest, Track, TrackLike
 from backend.app.models.entities import MediaStatus, RequestStatus, utc_now
 from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
 
@@ -65,6 +65,14 @@ class CommunitySongRequestResponse(BaseModel):
     status: RequestStatus
     request_count: int
     requested_by_me: bool
+    like_count: int
+    liked_by_me: bool
+
+
+class TrackLikeResponse(BaseModel):
+    track_id: UUID
+    like_count: int
+    liked_by_me: bool
 
 
 class AdminSongRequestResponse(SongRequestResponse):
@@ -73,6 +81,7 @@ class AdminSongRequestResponse(SongRequestResponse):
     requester_name: str
     requester_email: str
     request_count: int
+    like_count: int
     requesters: list[RequesterSummary]
     reviewed_at: datetime | None
 
@@ -103,12 +112,31 @@ def response_from_model(song_request: SongRequest) -> SongRequestResponse:
     )
 
 
+def load_likers(db, track_ids) -> dict[UUID, set[UUID]]:
+    likers: dict[UUID, set[UUID]] = {}
+    for track_id, user_id in db.execute(
+        select(TrackLike.track_id, TrackLike.user_id).where(
+            TrackLike.track_id.in_(track_ids)
+        )
+    ):
+        likers.setdefault(track_id, set()).add(user_id)
+    return likers
+
+
+def supporters(group: list[SongRequest], likers: set[UUID]) -> set[UUID]:
+    """신청했거나 좋아요를 누른 사람. 둘 다 한 사람도 한 번만 셉니다."""
+    return likers | {
+        item.user_id for item in group if item.status != RequestStatus.REJECTED
+    }
+
+
 def admin_response_from_model(
     song_request: SongRequest,
-    grouped_requests: list[SongRequest] | None = None,
+    grouped_requests: list[SongRequest],
+    likers: set[UUID],
 ) -> AdminSongRequestResponse:
     basic = response_from_model(song_request)
-    group = grouped_requests or [song_request]
+    group = grouped_requests
     return AdminSongRequestResponse(
         **basic.model_dump(),
         track_id=song_request.track.id,
@@ -116,6 +144,7 @@ def admin_response_from_model(
         requester_name=song_request.requester.name,
         requester_email=song_request.requester.email,
         request_count=len(group),
+        like_count=len(supporters(group, likers)),
         requesters=[
             RequesterSummary(
                 name=item.requester.name,
@@ -230,12 +259,14 @@ async def list_community_song_requests(user: StudentUser, db: DatabaseSession):
     for item in requests:
         grouped.setdefault(item.track_id, []).append(item)
 
+    likers = load_likers(db, grouped.keys())
     responses = []
     for group in grouped.values():
         representative = next(
             (item for item in group if item.status == RequestStatus.PENDING),
             group[0],
         )
+        people = supporters(group, likers.get(representative.track_id, set()))
         responses.append(
             CommunitySongRequestResponse(
                 track_id=representative.track_id,
@@ -245,9 +276,66 @@ async def list_community_song_requests(user: StudentUser, db: DatabaseSession):
                 status=representative.status,
                 request_count=len(group),
                 requested_by_me=any(item.user_id == user.id for item in group),
+                like_count=len(people),
+                liked_by_me=user.id in people,
             )
         )
     return responses
+
+
+def like_response(db, track_id: UUID, user_id: UUID) -> TrackLikeResponse:
+    group = list(
+        db.scalars(select(SongRequest).where(SongRequest.track_id == track_id))
+    )
+    people = supporters(group, load_likers(db, [track_id]).get(track_id, set()))
+    return TrackLikeResponse(
+        track_id=track_id,
+        like_count=len(people),
+        liked_by_me=user_id in people,
+    )
+
+
+@router.put("/tracks/{track_id}/like", response_model=TrackLikeResponse)
+async def like_track(track_id: UUID, user: StudentUserWithCsrf, db: DatabaseSession):
+    requested = db.scalar(
+        select(SongRequest.id)
+        .where(
+            SongRequest.track_id == track_id,
+            SongRequest.status != RequestStatus.REJECTED,
+        )
+        .limit(1)
+    )
+    if requested is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="신청곡 목록에 없는 곡입니다.",
+        )
+    user_id = user.id
+    already = db.scalar(
+        select(TrackLike.id).where(
+            TrackLike.user_id == user_id, TrackLike.track_id == track_id
+        )
+    )
+    if already is None:
+        db.add(TrackLike(user_id=user_id, track_id=track_id))
+        try:
+            db.commit()
+        except IntegrityError:
+            # 두 번 빠르게 눌러 이미 들어간 경우라 그대로 성공으로 봄
+            db.rollback()
+    return like_response(db, track_id, user_id)
+
+
+@router.delete("/tracks/{track_id}/like", response_model=TrackLikeResponse)
+async def unlike_track(track_id: UUID, user: StudentUserWithCsrf, db: DatabaseSession):
+    user_id = user.id
+    db.execute(
+        delete(TrackLike).where(
+            TrackLike.user_id == user_id, TrackLike.track_id == track_id
+        )
+    )
+    db.commit()
+    return like_response(db, track_id, user_id)
 
 
 @router.post(
@@ -319,13 +407,18 @@ async def list_all_song_requests(user: AdminUser, db: DatabaseSession):
     for item in requests:
         grouped.setdefault(item.track_id, []).append(item)
 
+    likers = load_likers(db, grouped.keys())
     responses = []
-    for group in grouped.values():
+    for track_id, group in grouped.items():
         representative = next(
             (item for item in group if item.status == RequestStatus.PENDING),
             group[0],
         )
-        responses.append(admin_response_from_model(representative, group))
+        responses.append(
+            admin_response_from_model(
+                representative, group, likers.get(track_id, set())
+            )
+        )
     return responses
 
 
@@ -401,4 +494,9 @@ async def review_song_request(
     db.commit()
     for pending_request in pending_requests:
         db.refresh(pending_request)
-    return admin_response_from_model(pending_requests[0], pending_requests)
+    track_id = pending_requests[0].track_id
+    return admin_response_from_model(
+        pending_requests[0],
+        pending_requests,
+        load_likers(db, [track_id]).get(track_id, set()),
+    )

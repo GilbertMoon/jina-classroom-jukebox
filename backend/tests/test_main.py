@@ -679,6 +679,91 @@ def test_same_track_requests_are_grouped_and_one_student_can_cancel() -> None:
     assert grouped_after.json()[0]["request_count"] == 1
 
 
+def test_student_can_like_and_unlike_without_requesting_again() -> None:
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with (
+            AsyncClient(transport=transport, base_url="http://test") as owner,
+            AsyncClient(transport=transport, base_url="http://test") as fan,
+            AsyncClient(transport=transport, base_url="http://test") as admin,
+        ):
+            owner_csrf = await login(owner, "student@example.com", "student-password")
+            fan_csrf = await login(fan, "another@example.com", "another-password")
+            admin_csrf = await login(admin, "admin@example.com", "admin-password")
+            created = await create_student_request(owner, owner_csrf)
+            before = (await fan.get("/api/requests/community")).json()[0]
+            url = f"/api/requests/tracks/{before['track_id']}/like"
+            fan_headers = {"X-CSRF-Token": fan_csrf}
+            no_csrf = await fan.put(url)
+            liked = [await fan.put(url, headers=fan_headers) for _ in range(2)]
+            # 신청한 사람이 좋아요까지 눌러도 한 명으로 셈
+            owner_like = await owner.put(url, headers={"X-CSRF-Token": owner_csrf})
+            mine = await fan.get("/api/requests/me")
+            await approve_request(admin, admin_csrf, created["id"])
+            unliked = await fan.delete(url, headers=fan_headers)
+            liked_after_approval = await fan.put(url, headers=fan_headers)
+            after = (await fan.get("/api/requests/community")).json()[0]
+            admin_view = (await admin.get("/api/requests")).json()[0]
+            admin_like = await admin.put(url, headers={"X-CSRF-Token": admin_csrf})
+            unknown = await fan.put(
+                "/api/requests/tracks/00000000-0000-0000-0000-000000000000/like",
+                headers=fan_headers,
+            )
+        return (
+            before, no_csrf, liked, owner_like, mine, unliked,
+            liked_after_approval, after, admin_view, admin_like, unknown,
+        )
+
+    (
+        before, no_csrf, liked, owner_like, mine, unliked,
+        liked_after_approval, after, admin_view, admin_like, unknown,
+    ) = run(scenario())
+    assert (before["like_count"], before["liked_by_me"]) == (1, False)
+    assert no_csrf.status_code == 403
+    for response in liked:
+        assert response.status_code == 200
+        assert response.json() == {
+            "track_id": before["track_id"], "like_count": 2, "liked_by_me": True,
+        }
+    assert owner_like.json()["like_count"] == 2
+    assert mine.json() == []
+    assert (unliked.json()["like_count"], unliked.json()["liked_by_me"]) == (1, False)
+    assert liked_after_approval.json()["like_count"] == 2
+    assert after["status"] == "APPROVED"
+    assert (after["like_count"], after["request_count"]) == (2, 1)
+    assert (after["liked_by_me"], after["requested_by_me"]) == (True, False)
+    assert (admin_view["like_count"], admin_view["request_count"]) == (2, 1)
+    assert admin_like.status_code == 403
+    assert unknown.status_code == 404
+
+
+def test_rejected_request_does_not_count_or_accept_likes() -> None:
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with (
+            AsyncClient(transport=transport, base_url="http://test") as student,
+            AsyncClient(transport=transport, base_url="http://test") as admin,
+        ):
+            csrf = await login(student, "student@example.com", "student-password")
+            admin_csrf = await login(admin, "admin@example.com", "admin-password")
+            created = await create_student_request(student, csrf)
+            track_id = (await student.get("/api/requests/community")).json()[0]["track_id"]
+            await admin.post(
+                f"/api/requests/{created['id']}/review",
+                headers={"X-CSRF-Token": admin_csrf},
+                json={"decision": "REJECT", "reject_reason": "수업에 맞지 않음"},
+            )
+            like = await student.put(
+                f"/api/requests/tracks/{track_id}/like", headers={"X-CSRF-Token": csrf}
+            )
+            admin_view = (await admin.get("/api/requests")).json()[0]
+        return like, admin_view
+
+    like, admin_view = run(scenario())
+    assert like.status_code == 404
+    assert admin_view["like_count"] == 0
+
+
 def test_student_can_join_community_request_without_exposing_students() -> None:
     async def scenario():
         transport = ASGITransport(app=app)

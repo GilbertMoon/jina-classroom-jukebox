@@ -157,6 +157,22 @@ class WishListItem(Base):
     track: Mapped[Track] = relationship()
 
 
+class TrackLike(Base):
+    """A student's like on a requested track, separate from requesting it."""
+
+    __tablename__ = "track_likes"
+    __table_args__ = (
+        UniqueConstraint("user_id", "track_id", name="uq_track_likes_user_track"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    track_id: Mapped[UUID] = mapped_column(ForeignKey("tracks.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
 class Playlist(Base):
     __tablename__ = "playlists"
 
