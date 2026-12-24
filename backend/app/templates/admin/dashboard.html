@@ -16,7 +16,7 @@
     >
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-14" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-15" rel="stylesheet">
   </head>
   <body>
     {% macro transport(large=false) %}
@@ -28,32 +28,8 @@
       <button class="btn btn-ghost icon-btn stop-button" type="button" data-action="stop" title="정지" aria-label="정지"><i class="bi bi-stop-fill" aria-hidden="true"></i></button>
     {% endmacro %}
     <div class="app-shell">
-      <aside class="app-sidebar">
-        <div class="sidebar-brand">
-          <span class="brand-mark" aria-hidden="true"><i class="bi bi-music-note-beamed"></i></span>
-          <span class="brand-name"><strong>Classroom</strong><span>Jukebox</span></span>
-        </div>
-
-        <nav id="admin-menu" class="side-nav" aria-label="관리자 메뉴" role="tablist" aria-orientation="vertical">
-          <p class="side-nav-label">재생</p>
-          <button id="tab-playback" class="dashboard-tab is-active" type="button" role="tab" data-tab="playback" aria-controls="panel-playback" aria-selected="true"><i class="bi bi-disc" aria-hidden="true"></i><span>지금 재생</span></button>
-          <button id="tab-playlists" class="dashboard-tab" type="button" role="tab" data-tab="playlists" aria-controls="panel-playlists" aria-selected="false"><i class="bi bi-music-note-list" aria-hidden="true"></i><span>플레이리스트</span></button>
-          <button id="tab-schedules" class="dashboard-tab" type="button" role="tab" data-tab="schedules" aria-controls="panel-schedules" aria-selected="false"><i class="bi bi-alarm" aria-hidden="true"></i><span>자동 스케줄</span></button>
-          <p class="side-nav-label">신청</p>
-          <a class="dashboard-tab" href="/student"><i class="bi bi-plus-circle" aria-hidden="true"></i><span>노래 신청</span></a>
-          <button id="tab-requests" class="dashboard-tab" type="button" role="tab" data-tab="requests" aria-controls="panel-requests" aria-selected="false"><i class="bi bi-inbox" aria-hidden="true"></i><span>신청곡 승인</span> <span class="tab-badge d-none" data-tab-badge="requests">0</span></button>
-          <p class="side-nav-label">관리</p>
-          <button id="tab-media" class="dashboard-tab" type="button" role="tab" data-tab="media" aria-controls="panel-media" aria-selected="false"><i class="bi bi-collection-play" aria-hidden="true"></i><span>음원 라이브러리</span></button>
-          <button id="tab-users" class="dashboard-tab" type="button" role="tab" data-tab="users" aria-controls="panel-users" aria-selected="false"><i class="bi bi-person-check" aria-hidden="true"></i><span>가입 승인</span> <span class="tab-badge d-none" data-tab-badge="users">0</span></button>
-        </nav>
-
-        <div class="sidebar-foot">
-          {% set initial = user.name[:1] %}
-          <span class="avatar avatar-sm" aria-hidden="true">{{ initial }}</span>
-          <span class="who"><strong>{{ user.name }}</strong><span>관리자</span></span>
-          <button id="logout-button" class="btn btn-sm btn-ghost icon-btn" type="button" title="로그아웃" aria-label="로그아웃"><i class="bi bi-box-arrow-right" aria-hidden="true"></i></button>
-        </div>
-      </aside>
+      {% set page = "dashboard" %}
+      {% include "admin/_sidebar.html" %}
 
       <main class="app-main">
         <header class="app-topbar">
@@ -410,6 +386,6 @@
     </footer>
 
     <script src="{{ url_for('static', path='/ui.js') }}?v=20261221-song" defer></script>
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261224-12" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261224-13" defer></script>
   </body>
 </html>

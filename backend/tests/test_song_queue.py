@@ -13,6 +13,7 @@ from sqlalchemy import select
 from backend.app.api import media as media_api
 from backend.app.main import app
 from backend.app.models import (
+    ControlAuditLog,
     Playlist,
     PlaylistItem,
     Schedule,
@@ -30,7 +31,9 @@ from backend.app.services.player import FakePlayer, PlayerConnectionError, playe
 from backend.app.services.player import Track as PlayerTrack
 from backend.app.services.request_line import KEY as REQUEST_LINE, join_request_line, waiting_requests
 from backend.app.services.scheduler import schedule_runner
+from backend.app.services import sound_watch as sound_watch_service
 from backend.app.services.skip_vote import skip_vote
+from backend.app.services.sound_watch import SoundWatch
 from backend.tests.test_main import (
     approve_request,
     create_student_request,
@@ -577,3 +580,111 @@ def test_mpd_player_lines_up_songs_without_clearing_the_queue(tmp_path) -> None:
     assert ("random", 1) in calls
     assert not {"clear", "play", "stop"} & {call[0] for call in calls}
     assert [item["priority"] for item in mpd.queue()] == [255, 0, 0]
+
+
+class StuckSpeakerClient:
+    """MPD whose time stands still until its output is opened again."""
+
+    def __init__(self, state: dict) -> None:
+        self.state = state
+
+    def __getattr__(self, name):
+        return lambda *args: self.state["calls"].append((name, *args))
+
+    def status(self):
+        return {key: self.state[key] for key in ("state", "songid", "elapsed", "random")}
+
+    def currentsong(self):
+        return {"id": "7", "file": "a.mp3"}
+
+    def outputs(self):
+        return [
+            {"outputid": "0", "outputenabled": "1"},
+            {"outputid": "1", "outputenabled": "0"},
+        ]
+
+    def playlistinfo(self):
+        return [{"id": "7", "file": "a.mp3", "prio": "255"}, {"id": "8", "file": "b.mp3"}]
+
+
+@pytest.fixture
+def stuck_speaker(tmp_path):
+    state = {"calls": [], "state": "play", "songid": "7", "elapsed": "0.000", "random": "1"}
+    player.use_backend(
+        MpdPlayer(
+            MpdSettings("127.0.0.1", 6600, None, 1, tmp_path),
+            client_factory=lambda: StuckSpeakerClient(state),
+        ),
+        "mpd",
+    )
+    yield state
+    player.use_fake()
+
+
+def reopen_count(state: dict) -> int:
+    return state["calls"].count(("enableoutput", "0"))
+
+
+def test_stuck_speaker_is_connected_again(stuck_speaker) -> None:
+    watch = SoundWatch()
+    assert [watch.check(now) for now in (0, 1, 2)] == [False] * 3
+    assert watch.check(3) is True
+    changes = [
+        call
+        for call in stuck_speaker["calls"]
+        if call[0] in {"pause", "disableoutput", "enableoutput", "stop", "next", "clear"}
+    ]
+    assert changes == [("pause", 1), ("disableoutput", "0"), ("enableoutput", "0"), ("pause", 0)]
+
+    # It keeps trying a few times, then leaves a missing speaker alone.
+    for now in range(4, 40):
+        watch.check(now)
+    assert reopen_count(stuck_speaker) == 3
+
+    # The next song gets a fresh chance.
+    stuck_speaker["songid"] = "8"
+    for now in range(40, 44):
+        watch.check(now)
+    assert reopen_count(stuck_speaker) == 4
+
+
+def test_moving_or_paused_song_is_left_alone(stuck_speaker) -> None:
+    watch = SoundWatch()
+    for now in range(10):
+        stuck_speaker["elapsed"] = f"{now}.5"
+        assert watch.check(now) is False
+    stuck_speaker["state"] = "pause"
+    assert not any(watch.check(now) for now in range(10, 20))
+    stuck_speaker["state"] = "play"
+    assert not any(watch.check(now) for now in (20, 21, 22))
+    assert reopen_count(stuck_speaker) == 0
+
+    player.use_fake()
+    player.play()
+    assert not any(watch.check(now) for now in range(30, 40))
+
+
+def test_reopened_sound_is_written_to_the_history(stuck_speaker, monkeypatch) -> None:
+    monkeypatch.setattr(sound_watch_service, "SessionLocal", app.state.testing_session)
+    sound_watch_service.sound_watch.reset()
+    clock = iter(range(100, 200))
+    monkeypatch.setattr(sound_watch_service.time, "monotonic", lambda: next(clock))
+    for _ in range(4):
+        sound_watch_service.run_sound_watch()
+    with session() as db:
+        logs = db.scalars(select(ControlAuditLog)).all()
+    assert [log.action for log in logs] == ["player.sound_reconnected"]
+
+
+def test_requests_stay_next_after_stop_and_play(stuck_speaker) -> None:
+    """MPD forgets its random order when it stops."""
+    stuck_speaker["state"] = "stop"
+    player.play()
+    calls = stuck_speaker["calls"]
+    assert calls.index(("play",)) < calls.index(("prioid", 0, "7"))
+    assert calls.index(("prioid", 0, "7")) < calls.index(("prioid", "255", "7"))
+    assert not [call for call in calls if call[0] == "prioid" and call[2] == "8"]
+
+    stuck_speaker.update(state="play", calls=[])
+    player.play(1)
+    assert not [call for call in stuck_speaker["calls"] if call[0] == "prioid"]

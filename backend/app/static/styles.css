@@ -2004,17 +2004,6 @@ section[id] { scroll-margin-top: 1rem; }
 .heart-btn .bi { font-size: 1.15rem; }
 
 /* 관리자가 신청 화면에 들어왔을 때만 보이는 돌아가기 버튼 */
-.topbar-link {
-  align-items: center;
-  border-radius: 999px;
-  display: inline-flex;
-  font-weight: 600;
-  gap: 0.4rem;
-  min-height: 2.5rem;
-  padding-inline: 0.85rem;
-  white-space: nowrap;
-}
-
 /* 학생 화면: 지금 교실에서 나오는 곡 (떠 있는 작은 카드) */
 .mini-player {
   align-items: center;
@@ -2060,6 +2049,23 @@ section[id] { scroll-margin-top: 1rem; }
 }
 
 .student-body.has-mini-player .student-main { padding-bottom: 7rem; }
+
+/* 관리자가 노래 신청 화면을 볼 때: 왼쪽 메뉴가 그대로 있고 아래 재생 막대만 없음 */
+.student-body.is-admin { --player-h: 0rem; }
+.is-admin .app-shell { padding-bottom: 0; }
+.is-admin .student-main { width: 100%; }
+
+@media (min-width: 992px) {
+  .is-admin .mini-player { left: calc(50% + var(--sidebar-w) / 2); }
+  .is-admin.has-yt-panel .mini-player {
+    left: calc((100% - var(--yt-panel-w, 25rem) + var(--sidebar-w)) / 2);
+    width: calc(100% - var(--yt-panel-w, 25rem) - var(--sidebar-w) - 2rem);
+  }
+}
+
+@media (min-width: 992px) and (max-width: 1199.98px) {
+  .is-admin.has-yt-panel #song-request-form > * { width: 100%; }
+}
 
 /* 스킵 투표: 5명이 누르면 다음 노래로 */
 .skip-btn {

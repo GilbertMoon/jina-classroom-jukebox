@@ -8,7 +8,7 @@ const ytPlayer = document.querySelector("#yt-player");
 const ytStatus = document.querySelector("#yt-status");
 const ytResults = document.querySelector("#yt-results");
 const ytWideScreen = window.matchMedia("(min-width: 992px)");
-const ytBackground = [...document.querySelectorAll(".student-topbar, .student-main, .bottom-tabbar, #mini-player")];
+const ytBackground = [...document.querySelectorAll(".student-topbar, .app-sidebar, .student-main, .bottom-tabbar, #mini-player")];
 
 /* 휴대폰에서는 칸이 화면을 다 덮으므로 뒤쪽 화면은 눌리지 않게 함 */
 function syncYtBackground() {

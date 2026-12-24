@@ -184,14 +184,56 @@ class MpdPlayer:
 
     def play(self, position: int | None = None) -> dict[str, Any]:
         with self._client() as client:
-            volume = self._integer(client.status().get("volume"), default=-1)
+            before = client.status()
+            volume = self._integer(before.get("volume"), default=-1)
             if volume > self.settings.max_volume:
                 client.setvol(self.settings.max_volume)
             if position is None:
                 client.play()
             else:
                 client.play(position)
+            if before.get("state") == "stop" and before.get("random") == "1":
+                self._put_requests_next(client)
         return self.status()
+
+    @staticmethod
+    def _put_requests_next(client: MPDClient) -> None:
+        """MPD forgets the random order when it stops, which would put old songs first.
+
+        Setting a priority again moves the song right behind the current one.
+        """
+        for song in client.playlistinfo():
+            if song.get("prio"):
+                client.prioid(0, song["id"])
+                client.prioid(song["prio"], song["id"])
+
+    def sound_position(self) -> tuple[str, float] | None:
+        """Return the playing song and its exact time, or None when nothing plays."""
+        with self._client() as client:
+            status = client.status()
+        if status.get("state") != "play":
+            return None
+        return status.get("songid", ""), float(status.get("elapsed", 0))
+
+    def reopen_sound(self) -> None:
+        """Open a new speaker connection, keeping the song, its time and the queue order.
+
+        The commands go out as one list, so a lost connection cannot leave the
+        output switched off.
+        """
+        with self._client() as client:
+            outputs = [
+                output["outputid"]
+                for output in client.outputs()
+                if output.get("outputenabled") == "1"
+            ]
+            client.command_list_ok_begin()
+            client.pause(1)
+            for output in outputs:
+                client.disableoutput(output)
+                client.enableoutput(output)
+            client.pause(0)
+            client.command_list_end()
 
     def set_playback_options(self, shuffle: bool, repeat_mode: str) -> dict[str, Any]:
         if repeat_mode not in {"off", "all", "one"}:

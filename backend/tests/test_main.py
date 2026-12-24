@@ -535,6 +535,8 @@ def test_only_admin_dashboard_rejects_the_other_role() -> None:
     assert student_to_admin.status_code == 403
     assert admin_to_student.status_code == 200
     assert 'href="/admin"' in admin_to_student.text
+    assert 'id="admin-menu"' in admin_to_student.text
+    assert 'href="/admin#requests"' in admin_to_student.text
 
 
 def test_student_can_open_dashboard_create_and_list_own_request() -> None:
@@ -558,6 +560,7 @@ def test_student_can_open_dashboard_create_and_list_own_request() -> None:
 
     dashboard, created, own_requests = run(scenario())
     assert dashboard.status_code == 200
+    assert 'id="admin-menu"' not in dashboard.text
     assert created.status_code == 201
     assert created.json()["youtube_url"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     assert created.json()["status"] == "PENDING"
