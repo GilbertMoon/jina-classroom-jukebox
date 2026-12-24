@@ -13,6 +13,7 @@ from backend.app.services.player import (
     PlayerConfigurationError,
     PlayerConnectionError,
     Track,
+    line_priority,
 )
 
 
@@ -144,7 +145,38 @@ class MpdPlayer:
         with self._client() as client:
             songs = client.playlistinfo()
         with self._state_lock:
-            return [self._track_info(song, {}) for song in songs]
+            return [
+                {
+                    **self._track_info(song, {}),
+                    "priority": self._integer(song.get("prio"), default=0),
+                }
+                for song in songs
+            ]
+
+    def line_up(self, tracks: list[Track], shuffle: bool) -> None:
+        """Use MPD priorities, which it follows in random mode and clears as songs start.
+
+        The songs also move right behind the current one for playback in list order.
+        """
+        uri_tracks = {self._media_uri(track.media_path): track for track in tracks}
+        with self._client() as client:
+            queued = {song["file"]: song for song in client.playlistinfo()}
+            if any(uri not in queued for uri in uri_tracks):
+                client.update()
+                self._wait_for_database_update(client)
+            for uri, song in queued.items():
+                if uri not in uri_tracks and song.get("prio"):
+                    client.prioid(0, song["id"])
+            for rank, uri in enumerate(uri_tracks):
+                song_id = queued[uri]["id"] if uri in queued else client.addid(uri)
+                position = self._integer(client.playlistid(song_id)[0].get("pos"), default=0)
+                current = self._integer(client.status().get("song"), default=-1)
+                # Taking out a song from above the current one shifts the list up.
+                client.moveid(song_id, current + rank + (0 if position < current else 1))
+                client.prioid(line_priority(rank), song_id)
+            client.random(1 if shuffle else 0)
+        with self._state_lock:
+            self._loaded_tracks_by_uri.update(uri_tracks)
 
     def previous(self) -> dict[str, Any]:
         self._run_command("previous")

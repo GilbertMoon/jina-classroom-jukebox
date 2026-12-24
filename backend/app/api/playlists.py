@@ -12,12 +12,18 @@ from backend.app.api.player import (
     start_queue,
 )
 from backend.app.auth_dependencies import (
+    AdminUser,
     AdminUserWithCsrf,
     CurrentUser,
     DatabaseSession,
 )
 from backend.app.models import ControlAuditLog, Playlist, PlaylistItem, Schedule, Track
 from backend.app.models.entities import MediaStatus
+from backend.app.services.auto_playlist import (
+    AutoPlaylistMode,
+    read_auto_playlist,
+    save_auto_playlist,
+)
 from backend.app.services.emergency import is_emergency_stopped, playback_lock
 
 
@@ -132,6 +138,43 @@ async def create_playlist(
             detail="같은 이름의 플레이리스트가 이미 있습니다.",
         ) from exc
     return response_from_playlist(playlist)
+
+
+class AutoPlaylistRequest(BaseModel):
+    mode: AutoPlaylistMode
+    playlist_id: UUID | None = None
+
+
+def auto_playlist_response(db) -> dict:
+    choice = read_auto_playlist(db)
+    return {
+        "mode": choice.mode,
+        "playlist_id": choice.playlist.id if choice.playlist else None,
+        "playlist_name": choice.playlist.name if choice.playlist else None,
+    }
+
+
+@router.get("/auto-add")
+async def get_auto_playlist(user: AdminUser, db: DatabaseSession):
+    return auto_playlist_response(db)
+
+
+@router.put("/auto-add")
+async def update_auto_playlist(
+    payload: AutoPlaylistRequest, user: AdminUserWithCsrf, db: DatabaseSession
+):
+    """Choose where approved requests go once their audio is ready."""
+    if payload.mode == "playlist" and (
+        payload.playlist_id is None or db.get(Playlist, payload.playlist_id) is None
+    ):
+        raise HTTPException(404, "플레이리스트를 찾을 수 없습니다.")
+    save_auto_playlist(db, payload.mode, payload.playlist_id)
+    db.add(ControlAuditLog(admin_id=user.id, action="playlist.auto_add.update", payload={
+        "mode": payload.mode,
+        "playlist_id": str(payload.playlist_id) if payload.mode == "playlist" else None,
+    }))
+    db.commit()
+    return auto_playlist_response(db)
 
 
 @router.put("/{playlist_id}", response_model=PlaylistResponse)

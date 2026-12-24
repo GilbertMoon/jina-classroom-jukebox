@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
+from starlette.concurrency import run_in_threadpool
 
 from backend.app.auth_dependencies import (
     AdminUser,
@@ -17,6 +18,7 @@ from backend.app.auth_dependencies import (
 )
 from backend.app.models import ControlAuditLog, SongRequest, Track, TrackLike
 from backend.app.models.entities import MediaStatus, RequestStatus, utc_now
+from backend.app.services.auto_playlist import PlacedTrack, place_ready_track
 from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
 
 
@@ -84,6 +86,8 @@ class AdminSongRequestResponse(SongRequestResponse):
     like_count: int
     requesters: list[RequesterSummary]
     reviewed_at: datetime | None
+    playlist_name: str | None = None
+    in_request_line: bool = False
 
 
 class ReviewDecision(StrEnum):
@@ -472,7 +476,9 @@ async def review_song_request(
         if payload.decision == ReviewDecision.APPROVE:
             pending_request.status = RequestStatus.APPROVED
             pending_request.reject_reason = None
-            pending_request.track.media_status = MediaStatus.PENDING_ACQUISITION
+            # 예전에 음원을 받아 둔 곡을 다시 신청한 경우에는 그대로 틀 수 있음
+            if pending_request.track.media_status != MediaStatus.READY:
+                pending_request.track.media_status = MediaStatus.PENDING_ACQUISITION
         else:
             pending_request.status = RequestStatus.REJECTED
             pending_request.reject_reason = reject_reason
@@ -495,8 +501,13 @@ async def review_song_request(
     for pending_request in pending_requests:
         db.refresh(pending_request)
     track_id = pending_requests[0].track_id
-    return admin_response_from_model(
+    response = admin_response_from_model(
         pending_requests[0],
         pending_requests,
         load_likers(db, [track_id]).get(track_id, set()),
     )
+    if response.status == RequestStatus.APPROVED and response.media_status == MediaStatus.READY:
+        placed: PlacedTrack = await run_in_threadpool(place_ready_track, db, track_id, user.id)
+        response.playlist_name = placed.playlist_name
+        response.in_request_line = placed.in_request_line
+    return response

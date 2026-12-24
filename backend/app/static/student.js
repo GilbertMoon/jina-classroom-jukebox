@@ -15,6 +15,7 @@ const commentInput = document.querySelector("#comment");
 const previewCover = document.querySelector("#preview-cover");
 const previewCaption = document.querySelector("#preview-caption");
 const miniPlayer = document.querySelector("#mini-player");
+const skipButton = document.querySelector("#skip-vote");
 
 const statusLabels = {
   PENDING: "승인 대기",
@@ -331,6 +332,34 @@ async function loadCommunityRequests() {
 }
 
 /* 지금 교실에서 나오는 곡: 보기만 하고, 못 읽으면 숨김 */
+let skipVote = null;
+
+function renderSkipVote(vote, playing) {
+  skipVote = vote;
+  skipButton.classList.toggle("d-none", !playing);
+  skipButton.classList.toggle("is-voted", vote.voted_by_me);
+  skipButton.setAttribute("aria-pressed", String(vote.voted_by_me));
+  skipButton.querySelector('[data-bind="skip-label"]').textContent = vote.voted_by_me ? "투표했어요" : "스킵 투표";
+  skipButton.querySelector('[data-bind="skip-count"]').textContent = `${vote.votes}/${vote.needed}명`;
+}
+
+skipButton.addEventListener("click", async () => {
+  skipButton.disabled = true;
+  try {
+    const result = await apiRequest("/api/player/skip-vote", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ song: skipVote.song, wants_skip: !skipVote.voted_by_me }),
+    });
+    if (result.skipped) showMessage(`${result.needed}명이 눌러서 다음 노래로 넘어갔어요.`, "success");
+  } catch (error) {
+    showMessage(error.message);
+  } finally {
+    await loadNowPlaying();
+    skipButton.disabled = false;
+  }
+});
+
 const playStateLabels = { playing: "지금 교실에서 재생 중", paused: "잠깐 멈춤" };
 
 async function loadNowPlaying() {
@@ -342,6 +371,7 @@ async function loadNowPlaying() {
     document.body.classList.toggle("has-mini-player", Boolean(active));
     document.body.classList.toggle("is-playing", state.playback_state === "playing");
     if (!active) return;
+    renderSkipVote(state.skip_vote, state.playback_state === "playing");
     miniPlayer.querySelector('[data-bind="state"]').textContent = playStateLabels[state.playback_state];
     miniPlayer.querySelector('[data-bind="track-title"]').textContent = track.title;
     miniPlayer.querySelector('[data-bind="track-artist"]').textContent = track.artist || "";

@@ -13,6 +13,7 @@ from backend.app.auth_dependencies import (
     AdminUserWithCsrf,
     CurrentUser,
     DatabaseSession,
+    UserWithCsrf,
 )
 from backend.app.database import get_db
 from backend.app.models import (
@@ -22,7 +23,7 @@ from backend.app.models import (
     PlaylistItem,
     Track as TrackModel,
 )
-from backend.app.models.entities import MediaStatus
+from backend.app.models.entities import MediaStatus, UserRole
 from backend.app.services.emergency import (
     is_emergency_stopped, playback_lock, set_emergency_stopped,
 )
@@ -32,7 +33,16 @@ from backend.app.services.player import (
     Track as PlayerTrack,
     player,
 )
+from backend.app.services.request_line import (
+    LoadedQueue,
+    follow_with_requests,
+    load_queue,
+    player_track,
+    queued_track_id,
+    waiting_requests,
+)
 from backend.app.services.scheduler import job_scheduler
+from backend.app.services.skip_vote import skip_vote
 
 
 router = APIRouter(prefix="/api/player", tags=["player"])
@@ -55,16 +65,6 @@ def run_player_command(command, *args):
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="오디오 재생 서버에 연결할 수 없습니다.",
         ) from exc
-
-
-def player_track(track: TrackModel) -> PlayerTrack:
-    return PlayerTrack(
-        id=str(track.id),
-        title=track.title,
-        artist=track.artist_or_channel or "가수 미입력",
-        duration_seconds=track.duration_seconds or 0,
-        media_path=track.media_path,
-    )
 
 
 def playlist_tracks(playlist: Playlist) -> list[PlayerTrack]:
@@ -95,19 +95,26 @@ def start_queue(
     shuffle: bool | None,
 ) -> dict[str, Any]:
     """Called under playback_lock. Validate selection before replacing the queue."""
-    position = None
-    if track_id is not None:
-        position = next((i for i, t in enumerate(tracks) if t.id == str(track_id)), None)
-        if position is None:
-            raise HTTPException(409, "목록에 재생 가능한 곡이 없습니다. 새로고침해 주세요.")
-    run_player_command(player.load_playlist, tracks, name)
-    if shuffle is not None:
+    start_id = str(track_id) if track_id is not None else None
+    if start_id is not None and all(track.id != start_id for track in tracks):
+        raise HTTPException(409, "목록에 재생 가능한 곡이 없습니다. 새로고침해 주세요.")
+    loaded = run_player_command(load_queue, db, tracks, name, start_id)
+    # Waiting requests always continue with random songs, so they decide the mode.
+    if shuffle is not None and not loaded.has_requests:
         state = run_player_command(player.status)
         if state.get("shuffle", False) != shuffle:
             run_player_command(player.set_playback_options, shuffle, state["repeat_mode"])
     if is_emergency_stopped(db):
         raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
-    return enrich_player_status(run_player_command(player.play, position), db)
+    return play_loaded_queue(db, loaded)
+
+
+def play_loaded_queue(db: Session, loaded: LoadedQueue) -> dict[str, Any]:
+    state = run_player_command(player.play, loaded.position)
+    if loaded.has_requests:
+        run_player_command(follow_with_requests, db, loaded)
+        state = run_player_command(player.status)
+    return enrich_player_status(state, db)
 
 
 def enrich_player_status(state: dict[str, Any], db: Session) -> dict[str, Any]:
@@ -157,6 +164,11 @@ class MuteRequest(BaseModel):
     muted: bool
 
 
+class SkipVoteRequest(BaseModel):
+    song: str = Field(max_length=100)
+    wants_skip: bool
+
+
 class EmergencyRequest(BaseModel):
     enabled: bool
 
@@ -196,14 +208,15 @@ def update_playback_options(
     db: DatabaseSession,
 ):
     with playback_lock:
-        result = enrich_player_status(
-            run_player_command(
-                player.set_playback_options,
-                request.shuffle,
-                request.repeat_mode,
-            ),
-            db,
+        result = run_player_command(
+            player.set_playback_options, request.shuffle, request.repeat_mode
         )
+        waiting = [] if request.shuffle else run_player_command(waiting_requests, db)
+        if waiting:
+            # Without random mode the list order decides, so keep requests next.
+            run_player_command(player.line_up, waiting, False)
+            result = run_player_command(player.status)
+        result = enrich_player_status(result, db)
     db.add(
         ControlAuditLog(
             admin_id=user.id,
@@ -279,7 +292,43 @@ def update_emergency(request: EmergencyRequest, user: AdminUserWithCsrf, db: Dat
 
 @router.get("/status")
 def read_status(user: CurrentUser, db: Session = Depends(get_db)):
-    return enrich_player_status(run_player_command(player.status), db)
+    state = enrich_player_status(run_player_command(player.status), db)
+    song = queued_track_id(state["current_track"])
+    state["skip_vote"] = {"song": song, **skip_vote.observe(song, state, user.id)}
+    return state
+
+
+@router.put("/skip-vote")
+def vote_to_skip(request: SkipVoteRequest, user: UserWithCsrf, db: DatabaseSession):
+    """Skip the current song once enough students ask for it."""
+    if user.role != UserRole.STUDENT:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="스킵 투표는 학생만 할 수 있습니다. 관리자는 다음 곡 버튼을 사용해 주세요.",
+        )
+    with playback_lock:
+        if is_emergency_stopped(db):
+            raise HTTPException(409, "비상 정지 중에는 투표할 수 없습니다.")
+        state = run_player_command(player.status)
+        song = queued_track_id(state["current_track"])
+        if state["playback_state"] != "playing":
+            raise HTTPException(409, "지금 재생 중인 노래가 없습니다.")
+        if song != request.song:
+            raise HTTPException(409, "노래가 바뀌었습니다. 새 노래에 다시 투표해 주세요.")
+        result = skip_vote.set_vote(song, state, user.id, request.wants_skip)
+        skipped = request.wants_skip and result["votes"] >= result["needed"]
+        if skipped:
+            run_player_command(player.next)
+            skip_vote.reset()
+    if skipped:
+        db.add(
+            ControlAuditLog(
+                action="player.vote_skip",
+                payload={"title": state["current_track"]["title"], "votes": result["votes"]},
+            )
+        )
+        db.commit()
+    return {**result, "skipped": skipped}
 
 
 @router.get("/queue")
@@ -298,6 +347,7 @@ def read_queue(user: AdminUser, db: DatabaseSession):
         track = metadata.get(item.get("media_path"))
         items.append({
             "id": str(track.id) if track else item["id"],
+            "request_priority": item["priority"],
             "title": track.title if track else item["title"],
             "artist": (track.artist_or_channel if track else None) or item["artist"],
             "duration_seconds": item["duration_seconds"] or (track.duration_seconds if track else 0),
@@ -336,6 +386,7 @@ def control_player(
         PlayerAction.NEXT: player.next,
         PlayerAction.PREVIOUS: player.previous,
     }
+    loaded = None
     with playback_lock:
         if request.action != PlayerAction.STOP and is_emergency_stopped(db):
             raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
@@ -350,14 +401,16 @@ def control_player(
                     .where(Playlist.is_active.is_(True))
                 )
                 if active_playlist is not None and active_playlist.items:
-                    run_player_command(
-                        player.load_playlist, playlist_tracks(active_playlist), active_playlist.name
-                    )
+                    tracks, name = playlist_tracks(active_playlist), active_playlist.name
                 else:
-                    run_player_command(player.load_playlist, ready_player_tracks(db), "전체 음원")
+                    tracks, name = ready_player_tracks(db), "전체 음원"
+                loaded = run_player_command(load_queue, db, tracks, name)
         if request.action == PlayerAction.PLAY and is_emergency_stopped(db):
             raise HTTPException(409, "비상 정지를 먼저 해제해 주세요.")
-        result = enrich_player_status(run_player_command(actions[request.action]), db)
+        if loaded is not None:
+            result = play_loaded_queue(db, loaded)
+        else:
+            result = enrich_player_status(run_player_command(actions[request.action]), db)
     db.add(
         ControlAuditLog(
             admin_id=user.id,

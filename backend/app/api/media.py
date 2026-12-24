@@ -23,6 +23,7 @@ from backend.app.config import (
 )
 from backend.app.models import ControlAuditLog, SongRequest, Track
 from backend.app.models.entities import MediaStatus, RequestStatus
+from backend.app.services.auto_playlist import place_ready_track
 from backend.app.services.media import (
     MediaAnalyzerUnavailable,
     MediaProcessingError,
@@ -53,6 +54,8 @@ class MediaUploadResponse(BaseModel):
     source_sha256: str
     sha256: str
     loudnorm_applied: bool = False
+    playlist_name: str | None = None
+    in_request_line: bool = False
 
 
 class MetadataRequest(BaseModel):
@@ -617,6 +620,15 @@ async def acquire_track_via_ytdlp(
         )
 
 
+async def place_requested_track(
+    result: MediaUploadResponse, db: DatabaseSession, admin_id: UUID
+) -> MediaUploadResponse:
+    placed = await run_in_threadpool(place_ready_track, db, result.track_id, admin_id)
+    result.playlist_name = placed.playlist_name
+    result.in_request_line = placed.in_request_line
+    return result
+
+
 @router.post("/upload", response_model=MediaUploadResponse)
 async def upload_authorized_media(
     track_id: Annotated[UUID, Form()],
@@ -654,7 +666,7 @@ async def upload_authorized_media(
             detail="이미 음원을 다운로드·처리 중입니다.",
         )
 
-    return await store_validated_media(
+    result = await store_validated_media(
         track_id=track.id,
         track_title=track.title,
         track_artist=track.artist_or_channel,
@@ -665,6 +677,7 @@ async def upload_authorized_media(
         audit_action="media.upload",
         apply_loudnorm=apply_loudnorm,
     )
+    return await place_requested_track(result, db, user.id)
 
 
 @router.post("/direct-upload", response_model=MediaUploadResponse)
@@ -781,7 +794,7 @@ async def download_approved_track_via_ytdlp(
     db.refresh(track)
 
     try:
-        return await acquire_track_via_ytdlp(
+        result = await acquire_track_via_ytdlp(
             track=track,
             youtube_url=source_url,
             rights_note=cleaned_rights_note,
@@ -797,6 +810,7 @@ async def download_approved_track_via_ytdlp(
             refreshed.media_status = previous_status
             db.commit()
         raise
+    return await place_requested_track(result, db, user.id)
 
 
 @router.post("/direct-ytdlp", response_model=MediaUploadResponse)
