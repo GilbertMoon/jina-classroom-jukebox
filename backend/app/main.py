@@ -18,6 +18,7 @@ from backend.app.api.media import router as media_router
 from backend.app.api.player import router as player_router
 from backend.app.api.playlists import router as playlists_router
 from backend.app.api.song_requests import router as song_requests_router
+from backend.app.api.slack import router as slack_router
 from backend.app.api.schedules import router as schedules_router
 from backend.app.api.tracks import router as tracks_router
 from backend.app.api.users import router as users_router
@@ -85,6 +86,7 @@ app.include_router(media_router)
 app.include_router(player_router)
 app.include_router(playlists_router)
 app.include_router(song_requests_router)
+app.include_router(slack_router)
 app.include_router(schedules_router)
 app.include_router(tracks_router)
 app.include_router(users_router)
