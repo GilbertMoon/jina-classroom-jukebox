@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -16,9 +16,10 @@ from backend.app.auth_dependencies import (
     DatabaseSession,
     UserWithCsrf,
 )
-from backend.app.models import ControlAuditLog, SongRequest, Track, TrackLike
+from backend.app.models import ControlAuditLog, SongRequest, Track, TrackLike, User
 from backend.app.models.entities import MediaStatus, RequestStatus, utc_now
 from backend.app.services.auto_playlist import PlacedTrack, place_ready_track
+from backend.app.services.slack import notify_song_request
 from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
 
 
@@ -198,6 +199,7 @@ async def create_song_request(
     payload: CreateSongRequest,
     user: UserWithCsrf,
     db: DatabaseSession,
+    tasks: BackgroundTasks,
 ):
     video_id = extract_youtube_video_id(payload.youtube_url)
     if video_id is None:
@@ -237,6 +239,11 @@ async def create_song_request(
         ) from exc
     db.refresh(song_request)
     song_request.track = track
+    tasks.add_task(
+        notify_song_request,
+        f"{song_request.id}|{song_request.created_at.isoformat()}",
+        track.title,
+    )
     return response_from_model(song_request)
 
 
@@ -433,6 +440,22 @@ async def review_song_request(
     user: AdminUserWithCsrf,
     db: DatabaseSession,
 ):
+    return await apply_song_review(request_id, payload, user, db)
+
+
+async def apply_song_review(
+    request_id: UUID,
+    payload: ReviewSongRequest,
+    user: User,
+    db: DatabaseSession,
+    *,
+    expected_created_at: datetime | None = None,
+) -> AdminSongRequestResponse:
+    track_id = db.scalar(select(SongRequest.track_id).where(SongRequest.id == request_id))
+    if track_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="신청곡을 찾을 수 없습니다.")
+    # Serialize reviews of the same song, including clicks from different Slack messages.
+    db.execute(select(Track.id).where(Track.id == track_id).with_for_update()).first()
     song_request = db.scalar(
         select(SongRequest)
         .options(
@@ -444,6 +467,11 @@ async def review_song_request(
     )
     if song_request is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="신청곡을 찾을 수 없습니다.")
+    if expected_created_at is not None and (
+        song_request.created_at != expected_created_at
+        or song_request.status != RequestStatus.PENDING
+    ):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="현재 승인 대기 중인 신청이 아닙니다.")
     pending_requests = list(
         db.scalars(
             select(SongRequest)
