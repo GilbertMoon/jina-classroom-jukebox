@@ -107,6 +107,8 @@ class Track(Base):
     media_original_filename: Mapped[str | None] = mapped_column(String(255))
     media_content_type: Mapped[str | None] = mapped_column(String(100))
     media_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    # 마지막으로 음원을 받지 못한 이유. 관리자에게만 보임
+    media_error: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )
@@ -163,6 +165,22 @@ class TrackLike(Base):
     __tablename__ = "track_likes"
     __table_args__ = (
         UniqueConstraint("user_id", "track_id", name="uq_track_likes_user_track"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    track_id: Mapped[UUID] = mapped_column(ForeignKey("tracks.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class TrackDislike(Base):
+    """A dislike on a track. Students never see how many there are."""
+
+    __tablename__ = "track_dislikes"
+    __table_args__ = (
+        UniqueConstraint("user_id", "track_id", name="uq_track_dislikes_user_track"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)

@@ -16,7 +16,7 @@
     >
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-15" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-45" rel="stylesheet">
   </head>
   <body>
     {% macro transport(large=false) %}
@@ -78,6 +78,7 @@
                 <span>재생 대기열 <small id="queue-count"></small></span>
                 <button class="btn btn-sm btn-ghost library-start" type="button" data-library="current" title="현재 재생 모드로 라이브러리 전체 재생" disabled><i class="bi bi-play-fill" aria-hidden="true"></i>전체 재생</button>
               </h3>
+              <p class="small text-secondary mb-2">「대기열에서 빼기」는 이번 재생에서만 빠지고, 「삭제」는 모든 플레이리스트에서도 빠져요.</p>
               <div id="current-queue" class="track-list" tabindex="0" aria-label="현재 재생 목록">대기열을 불러오는 중…</div>
             </section>
 
@@ -302,13 +303,14 @@
               <div>
                 <p class="eyebrow mb-0">SONG REQUESTS</p>
                 <h2 id="review-heading">신청곡 승인</h2>
-                <p class="page-desc">승인한 곡은 yt-dlp 다운로드나 로컬 음원 등록으로 바로 재생 준비할 수 있어요.</p>
+                <p class="page-desc">승인하면 음원까지 바로 받아요. 받지 못한 곡만 ‘음원 등록 대기’에 남아서 다시 받거나 파일로 등록할 수 있어요.</p>
               </div>
               <button id="review-refresh-button" class="btn btn-sm btn-ghost" type="button"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i><span>새로고침</span></button>
             </div>
             <div id="review-filters" class="filter-pills mb-3" role="tablist" aria-label="신청곡 상태 필터">
               <button class="btn btn-sm is-active" type="button" data-review-filter="all">전체</button>
               <button class="btn btn-sm" type="button" data-review-filter="pending">승인 대기</button>
+              <button class="btn btn-sm" type="button" data-review-filter="downloading">음원 받는 중</button>
               <button class="btn btn-sm" type="button" data-review-filter="needs_media">음원 등록 대기</button>
               <button class="btn btn-sm" type="button" data-review-filter="done">완료·반려</button>
             </div>
@@ -386,6 +388,6 @@
     </footer>
 
     <script src="{{ url_for('static', path='/ui.js') }}?v=20261221-song" defer></script>
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261224-13" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261224-45" defer></script>
   </body>
 </html>

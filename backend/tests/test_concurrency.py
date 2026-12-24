@@ -14,7 +14,9 @@ from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.api import media as media_api
+from backend.app.api import song_requests as song_requests_api
 from backend.app.api.player import player
+from backend.app.config import is_ytdlp_enabled
 from backend.app.database import get_db
 from backend.app.main import app
 from backend.app.models import (
@@ -217,6 +219,99 @@ def test_concurrent_ytdlp_for_same_approved_track_runs_only_once_and_preserves_p
     with app.state.testing_session() as session:
         track = session.get(Track, UUID(track_id))
         assert track is not None and track.media_status == MediaStatus.READY
+
+
+def test_approved_songs_download_two_at_a_time_and_never_twice(monkeypatch) -> None:
+    monkeypatch.setattr(song_requests_api, "is_ytdlp_enabled", is_ytdlp_enabled)
+    monkeypatch.setattr(media_api, "approval_downloads", asyncio.Semaphore(2))
+    monkeypatch.setattr(
+        media_api.manual_upload_provider,
+        "inspect",
+        lambda path, extension: MediaInspection(duration_seconds=180),
+    )
+    two_running = Barrier(3)
+    allow_finish = Event()
+    counter = Lock()
+    downloads: list[str] = []
+    running = most_running = 0
+
+    def slow_download_source(youtube_url, destination_dir, **kwargs):
+        nonlocal running, most_running
+        with counter:
+            downloads.append(youtube_url)
+            running += 1
+            most_running = max(most_running, running)
+            waits = len(downloads) <= 2
+        if waits:
+            two_running.wait(timeout=10)
+            assert allow_finish.wait(timeout=10)
+        source_file = Path(destination_dir) / "source.webm"
+        source_file.write_bytes(youtube_url.encode())
+        with counter:
+            running -= 1
+        return source_file
+
+    monkeypatch.setattr(
+        media_api.ytdlp_acquisition_provider, "download_source", slow_download_source
+    )
+    monkeypatch.setattr(
+        media_api.audio_loudness_normalizer,
+        "normalize",
+        lambda source, output, extension, **kwargs: Path(output).write_bytes(
+            Path(source).read_bytes() + b"-mp3"
+        ),
+    )
+
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as student:
+            csrf = await _login(student, "student1@example.com", "student-password")
+            ids = []
+            for video_id in ("dQw4w9WgXcQ", "9bZkp7q19f0", "kJQP7kiw5Fk"):
+                created = await student.post(
+                    "/api/requests",
+                    headers={"X-CSRF-Token": csrf},
+                    json={"youtube_url": f"https://youtu.be/{video_id}", "title": video_id},
+                )
+                ids.append(created.json()["id"])
+        async with AsyncClient(transport=transport, base_url="http://test") as admin:
+            csrf = await _login(admin, "admin@example.com", "admin-password")
+
+            def approve(request_id):
+                return admin.post(
+                    f"/api/requests/{request_id}/review",
+                    headers={"X-CSRF-Token": csrf},
+                    json={"decision": "APPROVE"},
+                )
+
+            # 시험용 클라이언트는 뒤에서 하는 일까지 끝나야 응답을 돌려줌
+            tasks = [asyncio.create_task(approve(request_id)) for request_id in ids]
+            try:
+                await asyncio.to_thread(two_running.wait, 10)
+                for _ in range(100):
+                    listed = (await admin.get("/api/requests")).json()
+                    if all(item["media_status"] == "PROCESSING" for item in listed):
+                        break
+                    await asyncio.sleep(0.05)
+                again = await approve(ids[0])
+                manual = await admin.post(
+                    "/api/media/ytdlp",
+                    headers={"X-CSRF-Token": csrf},
+                    json={"track_id": listed[0]["track_id"]},
+                )
+            finally:
+                allow_finish.set()
+            approved = await asyncio.gather(*tasks)
+            return listed, again, manual, approved, (await admin.get("/api/requests")).json()
+
+    listed, again, manual, approved, finished = asyncio.run(scenario())
+    assert [(item["status"], item["media_status"]) for item in listed] == [
+        ("APPROVED", "PROCESSING")
+    ] * 3
+    assert (again.status_code, manual.status_code) == (409, 409)
+    assert [response.status_code for response in approved] == [200] * 3
+    assert [item["media_status"] for item in finished] == ["READY"] * 3
+    assert (len(downloads), most_running) == (3, 2)
 
 
 def test_manual_upload_is_blocked_while_ytdlp_is_processing(monkeypatch) -> None:
@@ -429,9 +524,13 @@ def test_recover_stale_processing_tracks_resets_only_orphaned_processing_tracks(
         assert recovered == 1
 
     with app.state.testing_session() as session:
-        assert session.get(Track, stuck_id).media_status == MediaStatus.PENDING_ACQUISITION
+        stuck = session.get(Track, stuck_id)
+        assert stuck.media_status == MediaStatus.PENDING_ACQUISITION
+        assert "서버가 다시 시작" in stuck.media_error
         assert session.get(Track, ready_id).media_status == MediaStatus.READY
-        assert session.get(Track, waiting_id).media_status == MediaStatus.PENDING_ACQUISITION
+        waiting = session.get(Track, waiting_id)
+        assert waiting.media_status == MediaStatus.PENDING_ACQUISITION
+        assert waiting.media_error is None
 
 
 def test_concurrent_student_requests_for_same_new_video_and_double_submit() -> None:

@@ -2,13 +2,15 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 
+from backend.app.api.media import claim_for_download, download_after_approval
+from backend.app.api.player import run_player_command
 from backend.app.auth_dependencies import (
     AdminUser,
     AdminUserWithCsrf,
@@ -16,9 +18,18 @@ from backend.app.auth_dependencies import (
     DatabaseSession,
     UserWithCsrf,
 )
-from backend.app.models import ControlAuditLog, SongRequest, Track, TrackLike
-from backend.app.models.entities import MediaStatus, RequestStatus, utc_now
+from backend.app.config import is_ytdlp_enabled
+from backend.app.models import ControlAuditLog, SongRequest, Track, TrackDislike, TrackLike, User
+from backend.app.models.entities import MediaStatus, RequestStatus, UserRole, utc_now
 from backend.app.services.auto_playlist import PlacedTrack, place_ready_track
+from backend.app.services.emergency import playback_lock
+from backend.app.services.slack import notify_song_request
+from backend.app.services.song_removal import (
+    dislike_counts,
+    remove_if_disliked,
+    remove_song,
+    take_out_of_queue,
+)
 from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
 
 
@@ -69,6 +80,9 @@ class CommunitySongRequestResponse(BaseModel):
     requested_by_me: bool
     like_count: int
     liked_by_me: bool
+    disliked_by_me: bool
+    # 관리자에게만 채워서 보냄
+    dislike_count: int | None = None
 
 
 class TrackLikeResponse(BaseModel):
@@ -77,13 +91,27 @@ class TrackLikeResponse(BaseModel):
     liked_by_me: bool
 
 
+class TrackDislikeResponse(TrackLikeResponse):
+    """아쉬워요 개수는 학생에게 보이지 않도록 응답에도 넣지 않음."""
+
+    disliked_by_me: bool
+    removed: bool = False
+
+
+class WithdrawnRequestResponse(BaseModel):
+    # 다른 사람도 신청한 곡이면 내 신청만 빠지고 노래는 남음
+    removed: bool
+
+
 class AdminSongRequestResponse(SongRequestResponse):
     track_id: UUID
     media_original_filename: str | None
+    media_error: str | None
     requester_name: str
     requester_email: str
     request_count: int
     like_count: int
+    dislike_count: int = 0
     requesters: list[RequesterSummary]
     reviewed_at: datetime | None
     playlist_name: str | None = None
@@ -145,6 +173,7 @@ def admin_response_from_model(
         **basic.model_dump(),
         track_id=song_request.track.id,
         media_original_filename=song_request.track.media_original_filename,
+        media_error=song_request.track.media_error,
         requester_name=song_request.requester.name,
         requester_email=song_request.requester.email,
         request_count=len(group),
@@ -198,6 +227,7 @@ async def create_song_request(
     payload: CreateSongRequest,
     user: UserWithCsrf,
     db: DatabaseSession,
+    tasks: BackgroundTasks,
 ):
     video_id = extract_youtube_video_id(payload.youtube_url)
     if video_id is None:
@@ -237,6 +267,11 @@ async def create_song_request(
         ) from exc
     db.refresh(song_request)
     song_request.track = track
+    tasks.add_task(
+        notify_song_request,
+        f"{song_request.id}|{song_request.created_at.isoformat()}",
+        track.title,
+    )
     return response_from_model(song_request)
 
 
@@ -264,6 +299,10 @@ async def list_community_song_requests(user: CurrentUser, db: DatabaseSession):
         grouped.setdefault(item.track_id, []).append(item)
 
     likers = load_likers(db, grouped.keys())
+    disliked = set(
+        db.scalars(select(TrackDislike.track_id).where(TrackDislike.user_id == user.id))
+    )
+    counts = dislike_counts(db) if user.role == UserRole.ADMIN else None
     responses = []
     for group in grouped.values():
         representative = next(
@@ -282,6 +321,10 @@ async def list_community_song_requests(user: CurrentUser, db: DatabaseSession):
                 requested_by_me=any(item.user_id == user.id for item in group),
                 like_count=len(people),
                 liked_by_me=user.id in people,
+                disliked_by_me=representative.track_id in disliked,
+                dislike_count=(
+                    None if counts is None else counts.get(representative.track_id, 0)
+                ),
             )
         )
     return responses
@@ -296,6 +339,14 @@ def like_response(db, track_id: UUID, user_id: UUID) -> TrackLikeResponse:
         track_id=track_id,
         like_count=len(people),
         liked_by_me=user_id in people,
+    )
+
+
+def _clear_reaction(
+    db, reaction: type[TrackLike] | type[TrackDislike], track_id: UUID, user_id: UUID
+) -> None:
+    db.execute(
+        delete(reaction).where(reaction.user_id == user_id, reaction.track_id == track_id)
     )
 
 
@@ -315,6 +366,7 @@ async def like_track(track_id: UUID, user: UserWithCsrf, db: DatabaseSession):
             detail="신청곡 목록에 없는 곡입니다.",
         )
     user_id = user.id
+    _clear_reaction(db, TrackDislike, track_id, user_id)
     already = db.scalar(
         select(TrackLike.id).where(
             TrackLike.user_id == user_id, TrackLike.track_id == track_id
@@ -322,24 +374,64 @@ async def like_track(track_id: UUID, user: UserWithCsrf, db: DatabaseSession):
     )
     if already is None:
         db.add(TrackLike(user_id=user_id, track_id=track_id))
-        try:
-            db.commit()
-        except IntegrityError:
-            # 두 번 빠르게 눌러 이미 들어간 경우라 그대로 성공으로 봄
-            db.rollback()
+    try:
+        db.commit()
+    except IntegrityError:
+        # 두 번 빠르게 눌러 이미 들어간 경우라 그대로 성공으로 봄
+        db.rollback()
     return like_response(db, track_id, user_id)
 
 
 @router.delete("/tracks/{track_id}/like", response_model=TrackLikeResponse)
 async def unlike_track(track_id: UUID, user: UserWithCsrf, db: DatabaseSession):
     user_id = user.id
-    db.execute(
-        delete(TrackLike).where(
-            TrackLike.user_id == user_id, TrackLike.track_id == track_id
-        )
-    )
+    _clear_reaction(db, TrackLike, track_id, user_id)
     db.commit()
     return like_response(db, track_id, user_id)
+
+
+@router.put("/tracks/{track_id}/dislike", response_model=TrackDislikeResponse)
+def dislike_track(track_id: UUID, user: UserWithCsrf, db: DatabaseSession):
+    """아쉬워요를 남기고, 충분히 모였으면 노래를 모든 목록에서 뺌."""
+    user_id = user.id
+    with playback_lock:
+        track = db.get(Track, track_id, populate_existing=True)
+        requesters = db.scalars(
+            select(SongRequest.user_id).where(
+                SongRequest.track_id == track_id,
+                SongRequest.status != RequestStatus.REJECTED,
+            )
+        ).all()
+        if track is None or not (requesters or track.media_status == MediaStatus.READY):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="목록에 없는 곡입니다.",
+            )
+        if user_id in requesters:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="내가 신청한 곡에는 아쉬워요를 누를 수 없습니다.",
+            )
+        _clear_reaction(db, TrackLike, track_id, user_id)
+        _clear_reaction(db, TrackDislike, track_id, user_id)
+        db.add(TrackDislike(user_id=user_id, track_id=track_id))
+        db.commit()
+        removed = remove_if_disliked(db, track_id)
+    return TrackDislikeResponse(
+        **like_response(db, track_id, user_id).model_dump(),
+        disliked_by_me=True,
+        removed=removed,
+    )
+
+
+@router.delete("/tracks/{track_id}/dislike", response_model=TrackDislikeResponse)
+def undo_dislike(track_id: UUID, user: UserWithCsrf, db: DatabaseSession):
+    user_id = user.id
+    _clear_reaction(db, TrackDislike, track_id, user_id)
+    db.commit()
+    return TrackDislikeResponse(
+        **like_response(db, track_id, user_id).model_dump(), disliked_by_me=False
+    )
 
 
 @router.post(
@@ -397,6 +489,52 @@ async def cancel_song_request(
     db.commit()
 
 
+@router.post("/{request_id}/withdraw", response_model=WithdrawnRequestResponse)
+def withdraw_song_request(request_id: UUID, user: UserWithCsrf, db: DatabaseSession):
+    """승인된 내 신청을 거두고, 나만 신청한 곡이면 관리자가 삭제한 것처럼 모든 목록에서 뺌."""
+    user_id = user.id
+    with playback_lock:
+        song_request = db.scalar(
+            select(SongRequest)
+            .where(SongRequest.id == request_id, SongRequest.user_id == user_id)
+            .with_for_update()
+        )
+        if song_request is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="신청곡을 찾을 수 없습니다."
+            )
+        if song_request.status != RequestStatus.APPROVED:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="승인된 신청곡만 뺄 수 있습니다.",
+            )
+        track_id = song_request.track_id
+        wanted_by_others = db.scalar(
+            select(SongRequest.id)
+            .where(
+                SongRequest.track_id == track_id,
+                SongRequest.user_id != user_id,
+                SongRequest.status != RequestStatus.REJECTED,
+            )
+            .limit(1)
+        ) is not None
+        if not wanted_by_others:
+            # 재생기에 연결할 수 없으면 신청도 그대로 두어 다시 뺄 수 있게 함
+            run_player_command(take_out_of_queue, str(track_id))
+        db.delete(song_request)
+        db.flush()
+        if wanted_by_others:
+            db.commit()
+        else:
+            remove_song(
+                db,
+                track_id,
+                action="player.song_withdrawn",
+                reason="신청한 사람이 노래를 뺐어요.",
+            )
+    return WithdrawnRequestResponse(removed=not wanted_by_others)
+
+
 @router.get("", response_model=list[AdminSongRequestResponse])
 async def list_all_song_requests(user: AdminUser, db: DatabaseSession):
     requests = db.scalars(
@@ -412,17 +550,18 @@ async def list_all_song_requests(user: AdminUser, db: DatabaseSession):
         grouped.setdefault(item.track_id, []).append(item)
 
     likers = load_likers(db, grouped.keys())
+    counts = dislike_counts(db)
     responses = []
     for track_id, group in grouped.items():
         representative = next(
             (item for item in group if item.status == RequestStatus.PENDING),
             group[0],
         )
-        responses.append(
-            admin_response_from_model(
-                representative, group, likers.get(track_id, set())
-            )
+        response = admin_response_from_model(
+            representative, group, likers.get(track_id, set())
         )
+        response.dislike_count = counts.get(track_id, 0)
+        responses.append(response)
     return responses
 
 
@@ -432,7 +571,25 @@ async def review_song_request(
     payload: ReviewSongRequest,
     user: AdminUserWithCsrf,
     db: DatabaseSession,
+    background_tasks: BackgroundTasks,
 ):
+    return await apply_song_review(request_id, payload, user, db, background_tasks)
+
+
+async def apply_song_review(
+    request_id: UUID,
+    payload: ReviewSongRequest,
+    user: User,
+    db: DatabaseSession,
+    background_tasks: BackgroundTasks,
+    *,
+    expected_created_at: datetime | None = None,
+) -> AdminSongRequestResponse:
+    track_id = db.scalar(select(SongRequest.track_id).where(SongRequest.id == request_id))
+    if track_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="신청곡을 찾을 수 없습니다.")
+    # Serialize reviews of the same song, including clicks from different Slack messages.
+    db.execute(select(Track.id).where(Track.id == track_id).with_for_update()).first()
     song_request = db.scalar(
         select(SongRequest)
         .options(
@@ -444,6 +601,11 @@ async def review_song_request(
     )
     if song_request is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="신청곡을 찾을 수 없습니다.")
+    if expected_created_at is not None and (
+        song_request.created_at != expected_created_at
+        or song_request.status != RequestStatus.PENDING
+    ):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="현재 승인 대기 중인 신청이 아닙니다.")
     pending_requests = list(
         db.scalars(
             select(SongRequest)
@@ -472,13 +634,20 @@ async def review_song_request(
         )
 
     reviewed_at = utc_now()
+    track = db.get(
+        Track, song_request.track_id, with_for_update=True, populate_existing=True
+    )
     for pending_request in pending_requests:
         if payload.decision == ReviewDecision.APPROVE:
             pending_request.status = RequestStatus.APPROVED
             pending_request.reject_reason = None
             # 예전에 음원을 받아 둔 곡을 다시 신청한 경우에는 그대로 틀 수 있음
-            if pending_request.track.media_status != MediaStatus.READY:
-                pending_request.track.media_status = MediaStatus.PENDING_ACQUISITION
+            # 이미 받고 있는 곡은 그대로 두어 두 번 받지 않게 함
+            if track.media_status not in (MediaStatus.READY, MediaStatus.PROCESSING):
+                track.media_status = (
+                    MediaStatus.READY if track.media_path else MediaStatus.PENDING_ACQUISITION
+                )
+                track.media_error = None
         else:
             pending_request.status = RequestStatus.REJECTED
             pending_request.reject_reason = reject_reason
@@ -510,4 +679,13 @@ async def review_song_request(
         placed: PlacedTrack = await run_in_threadpool(place_ready_track, db, track_id, user.id)
         response.playlist_name = placed.playlist_name
         response.in_request_line = placed.in_request_line
+    elif (
+        response.status == RequestStatus.APPROVED
+        and is_ytdlp_enabled()
+        and claim_for_download(db, track_id)
+    ):
+        # 승인은 이미 저장됐으므로 여기서 문제가 생겨도 곡은 음원 등록 대기에 남음
+        response.media_status = MediaStatus.PROCESSING
+        response.media_error = None
+        background_tasks.add_task(download_after_approval, db, track_id, user)
     return response

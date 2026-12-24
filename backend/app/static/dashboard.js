@@ -245,7 +245,7 @@ function renderQueue(state) {
     return;
   }
   if (!queueSnapshot) return;
-  const key = `${current}:${next}:${state.playback_state}:${state.repeat_mode}:${state.shuffle}`;
+  const key = `${current}:${next}:${state.playback_state}:${state.repeat_mode}:${state.shuffle}:${JSON.stringify(dislikeCounts)}`;
   if (key === queueDisplayKey) return;
   queueDisplayKey = key;
   elements.queue.classList.toggle("is-shuffled", state.shuffle);
@@ -261,11 +261,22 @@ function renderQueue(state) {
       row.setAttribute("aria-current", "true");
       rank.replaceChildren(makeIcon(state.playback_state === "playing" ? "soundwave" : "music-note-beamed"));
     }
-    row.append(rank, makeCover(track.title, thumbByTrack.get(String(track.id)), "sm"),
-      makeTrackMain(track.title, track.artist));
+    const main = makeTrackMain(track.title, track.artist);
+    const dislikes = dislikeCounts[track.id];
+    if (dislikes) main.querySelector(".track-sub").prepend(makeDislikeCount(dislikes), " · ");
+    row.append(rank, makeCover(track.title, thumbByTrack.get(String(track.id)), "sm"), main);
     if (waiting.includes(index)) row.append(makeText("span", "queue-request", `신청곡 ${waiting.indexOf(index) + 1}`));
     if (index === next) row.append(makeText("span", "queue-next", next === current ? "다시 재생" : "다음 곡"));
-    row.append(makeText("span", "track-meta", track.duration_seconds ? formatTime(track.duration_seconds) : "—"));
+    const started = index === current && state.playback_state !== "stopped";
+    // 셔플이나 전체 반복이면 앞에 있는 곡도 다시 나올 수 있음
+    const played = index < current && !state.shuffle && state.repeat_mode !== "all";
+    const actions = makeText("div", "queue-actions", "");
+    if (!started && !played) actions.append(makeQueueTakeOut(track));
+    actions.append(makeQueueDelete(track));
+    row.append(
+      makeText("span", "track-meta", track.duration_seconds ? formatTime(track.duration_seconds) : "—"),
+      actions,
+    );
     return row;
   });
   // MPD only reveals the next shuffled song. Requests play first, and the remaining
@@ -290,11 +301,59 @@ function renderQueue(state) {
   }
 }
 
+/* 아쉬워요 개수는 관리자에게만 옴. 재생 버튼을 누른 응답에는 없어서 마지막 값을 기억해 둠 */
+let dislikeCounts = {};
+
+function makeDislikeCount(count) {
+  const label = makeText("span", "dislike-count", "");
+  label.append(makeIcon("heartbreak-fill", "me-1"), `아쉬워요 ${count}`);
+  return label;
+}
+
+/* 이번 대기열에서만 빼기: 플레이리스트와 라이브러리에는 그대로 남음 */
+function makeQueueTakeOut(track) {
+  const button = makeButton(
+    "btn btn-sm btn-ghost queue-take-out", "dash-circle", "대기열에서 빼기",
+    `'${track.title}' 이번 대기열에서 빼기 · 플레이리스트에는 남아요`,
+  );
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      render(await request(`/api/player/queue/${encodeURIComponent(track.id)}/take-out`, { method: "POST" }));
+      showNotice(`'${track.title}' 노래를 이번 대기열에서 뺐어요. 플레이리스트에는 그대로 있어요.`);
+    } catch (error) {
+      // 서버에 닿지 못하면 브라우저가 영어 오류를 주므로 바꿔서 알림
+      showError(error instanceof TypeError
+        ? new Error("서버에 연결하지 못했어요. 연결되면 다시 빼 주세요.") : error);
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
+function makeQueueDelete(track) {
+  const button = makeButton("btn btn-sm btn-ghost queue-delete", "trash3", "삭제", `'${track.title}' 모든 플레이리스트에서 삭제`);
+  button.addEventListener("click", async () => {
+    if (!window.confirm(`'${track.title}' 노래를 삭제할까요?\n\n지금 재생과 모든 플레이리스트에서 빠져요.\n실수로 지웠으면 「음원 라이브러리」에서 되살릴 수 있어요.`)) return;
+    button.disabled = true;
+    try {
+      render(await request(`/api/player/queue/${encodeURIComponent(track.id)}`, { method: "DELETE" }));
+      showNotice(`'${track.title}' 노래를 삭제했어요.`);
+      await Promise.all([loadMediaLibrary(), loadReviewList(), reloadPlaylistsKeepingEdits()]);
+    } catch (error) {
+      showError(error);
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
 function render(state) {
   lastPlayerState = {
     ...state,
     current_track: { ...state.current_track },
   };
+  if (state.dislike_counts) dislikeCounts = state.dislike_counts;
   renderConnection(state.backend || state.connection || "fake", state.connected !== false);
   if (progressStalled) {
     elements.connectionBadge.className = "status-pill is-warning";
@@ -511,9 +570,16 @@ const reviewStatusLabels = {
   REJECTED: "반려",
 };
 
+function isDownloading(item) {
+  return item.status === "APPROVED" && item.media_status === "PROCESSING";
+}
+
 function matchesReviewFilter(item, filter) {
   if (filter === "pending") return item.status === "PENDING";
-  if (filter === "needs_media") return item.status === "APPROVED" && item.media_status !== "READY";
+  if (filter === "downloading") return isDownloading(item);
+  if (filter === "needs_media") {
+    return item.status === "APPROVED" && item.media_status !== "READY" && !isDownloading(item);
+  }
   if (filter === "done") return item.status === "REJECTED" || item.media_status === "READY";
   return true;
 }
@@ -522,6 +588,7 @@ function updateReviewFilterCounts() {
   const labels = {
     all: "전체",
     pending: "승인 대기",
+    downloading: "음원 받는 중",
     needs_media: "음원 등록 대기",
     done: "완료·반려",
   };
@@ -536,6 +603,9 @@ function updateReviewFilterCounts() {
     button.classList.toggle("is-active", key === activeReviewFilter);
   });
 }
+
+/* 바뀌지 않은 카드는 다시 만들지 않아서, 쓰던 반려 사유나 골라 둔 파일이 남음 */
+const reviewCards = new Map();
 
 function renderReviewList(items = reviewItems) {
   reviewItems = items;
@@ -562,9 +632,15 @@ function renderReviewList(items = reviewItems) {
     return;
   }
 
+  const focused = document.activeElement;
   elements.reviewList.replaceChildren(...filtered.map((item) => {
+    const content = JSON.stringify(item);
+    const known = reviewCards.get(item.id);
+    if (known?.content === content) return known.card;
+
     const card = document.createElement("article");
     card.className = "track-card";
+    reviewCards.set(item.id, { content, card });
 
     const requesterText = item.request_count > 1
       ? `${item.request_count}명 신청 · ${item.requesters.map((requester) => requester.name).join(", ")}`
@@ -574,6 +650,7 @@ function renderReviewList(items = reviewItems) {
     if (item.like_count) {
       requesters.append(" · ", makeIcon("heart-fill", "text-danger me-1"), `좋아요 ${item.like_count}`);
     }
+    if (item.dislike_count) requesters.append(" · ", makeDislikeCount(item.dislike_count));
 
     const row = makeRow();
     row.append(
@@ -595,8 +672,14 @@ function renderReviewList(items = reviewItems) {
 
     if (item.status === "PENDING") {
       const approve = makeButton("btn btn-sm btn-success", "check-lg", "승인");
-      approve.addEventListener("click", () => reviewRequest(item.id, "APPROVE"));
       const reject = makeButton("btn btn-sm btn-outline-danger", "x-lg", "반려");
+      approve.addEventListener("click", async () => {
+        approve.disabled = true;
+        reject.disabled = true;
+        await reviewRequest(item.id, "APPROVE");
+        approve.disabled = false;
+        reject.disabled = false;
+      });
       row.append(approve, reject);
 
       const rejectForm = document.createElement("form");
@@ -638,9 +721,12 @@ function renderReviewList(items = reviewItems) {
       body.append(rejectForm);
     }
 
-    if (item.status === "APPROVED" && item.media_status === "PROCESSING") {
-      body.append(makeNote("hourglass-split", "yt-dlp 다운로드 및 Loudness 정규화 처리 중…"));
+    if (isDownloading(item)) {
+      body.append(makeNote("hourglass-split", "음원을 받고 있어요. 여러 곡이면 차례로 받고, 이 화면을 닫아도 계속돼요."));
     } else if (item.status === "APPROVED" && item.media_status !== "READY") {
+      if (item.media_error) {
+        body.append(makeNote("exclamation-triangle-fill", `음원을 받지 못했어요 · ${item.media_error}`, "danger"));
+      }
       if (item.youtube_url) {
         body.append(createYtDlpDownloadForm(item));
       }
@@ -653,6 +739,7 @@ function renderReviewList(items = reviewItems) {
     card.append(body);
     return card;
   }));
+  if (elements.reviewList.contains(focused)) focused.focus({ preventScroll: true });
 }
 
 function makeLoudnormCheck() {
@@ -699,6 +786,7 @@ function createYtDlpDownloadForm(item) {
       const normLabel = result?.loudnorm_applied ? " (Loudness 정규화 완료)" : "";
       showNotice(`'${item.title}' 음원을 yt-dlp로 내려받았습니다${normLabel}.${placedMessage(result)}`);
     } catch (error) {
+      await loadReviewList();
       showError(error);
     } finally {
       submit.disabled = false;
@@ -757,9 +845,59 @@ function createMediaUploadForm(item) {
 
 async function loadReviewList() {
   try {
-    renderReviewList(await request("/api/requests"));
+    showReviewItems(await request("/api/requests"));
   } catch (error) {
     showError(error);
+  }
+}
+
+/* 승인한 곡의 음원은 서버가 받으므로, 받는 곡이 있는 동안만 끝났는지 확인 */
+
+const DOWNLOAD_CHECK_MS = 3000;
+let downloadCheckTimer = null;
+
+function showReviewItems(items) {
+  const finished = finishedDownloads(items);
+  renderReviewList(items);
+  scheduleDownloadCheck();
+  if (finished.length) announceDownloads(finished);
+}
+
+function finishedDownloads(items) {
+  const downloading = new Set(reviewItems.filter(isDownloading).map((item) => item.track_id));
+  return items.filter((item) => downloading.has(item.track_id) && !isDownloading(item));
+}
+
+function scheduleDownloadCheck() {
+  window.clearTimeout(downloadCheckTimer);
+  downloadCheckTimer = reviewItems.some(isDownloading)
+    ? window.setTimeout(checkDownloads, DOWNLOAD_CHECK_MS)
+    : null;
+}
+
+async function checkDownloads() {
+  try {
+    const items = await request("/api/requests", { silent: true });
+    if (finishedDownloads(items).length) {
+      showReviewItems(items);
+      return;
+    }
+  } catch {
+    // 잠깐 연결이 끊긴 것일 수 있어 다음 차례에 다시 확인
+  }
+  scheduleDownloadCheck();
+}
+
+async function announceDownloads(finished) {
+  await Promise.all([loadMediaLibrary(), reloadPlaylistsKeepingEdits()]);
+  const failed = finished.filter((item) => item.status === "APPROVED" && item.media_status !== "READY");
+  const received = finished.filter((item) => item.status === "APPROVED" && item.media_status === "READY");
+  const names = (items) => items.map((item) => `'${item.title}'`).join(", ");
+  if (failed.length) {
+    showNotice(`${names(failed)} 음원을 받지 못해서 '음원 등록 대기'로 보냈어요. 이유는 곡 카드에서 볼 수 있어요.`, "danger");
+  } else if (received.length) {
+    const noPlaylist = autoPlaylist?.mode === "default" && !playlists.some((playlist) => playlist.is_active);
+    showNotice(`${names(received)} 음원을 받았어요.${noPlaylist ? placedMessage(null) : ""}`);
   }
 }
 
@@ -814,7 +952,7 @@ function placedMessage(result) {
   return parts.length ? ` ${parts.join(" ")}` : "";
 }
 
-/* 저장하지 않은 편집은 남기고, 저절로 담긴 곡만 뒤에 붙임 */
+/* 저장하지 않은 편집은 남기고, 그 사이 저절로 담긴 곡은 붙이고 삭제된 곡은 뺌 */
 async function reloadPlaylistsKeepingEdits() {
   const playlistId = selectedPlaylistId;
   const savedIds = currentPlaylist()?.items.map((item) => item.id) || [];
@@ -822,7 +960,8 @@ async function reloadPlaylistsKeepingEdits() {
   await loadPlaylistBuilder(playlistId);
   if (!edited || selectedPlaylistId !== playlistId) return;
   const added = editingTrackIds.filter((id) => !savedIds.includes(id) && !edited.includes(id));
-  editingTrackIds = [...edited, ...added];
+  const existing = tracksById();
+  editingTrackIds = [...edited.filter((id) => existing.has(id)), ...added];
   renderPlaylistEditor();
 }
 
@@ -841,7 +980,10 @@ async function reviewRequest(requestId, decision, rejectReason = null) {
     if (ready) {
       showNotice(`신청곡을 승인했습니다. 음원은 이미 있어요.${placedMessage(reviewed)}`);
     } else {
-      showNotice(decision === "APPROVE" ? "신청곡을 승인했습니다. 아래에서 yt-dlp로 받거나 파일을 등록할 수 있습니다." : "신청곡을 반려했습니다.");
+      const nextStep = reviewed.media_status === "PROCESSING"
+        ? "음원을 바로 받고 있어요. 끝나면 알려 드릴게요."
+        : "'음원 등록 대기'에서 yt-dlp로 받거나 파일을 등록할 수 있습니다.";
+      showNotice(decision === "APPROVE" ? `신청곡을 승인했습니다. ${nextStep}` : "신청곡을 반려했습니다.");
     }
   } catch (error) {
     showError(error);
@@ -855,7 +997,7 @@ const mediaStatusLabels = {
   PENDING_ACQUISITION: ["음원 확보 대기", "is-warning"],
   PROCESSING: ["처리 중", "is-info"],
   FAILED: ["처리 실패", "is-danger"],
-  BLOCKED: ["차단됨", "is-danger"],
+  BLOCKED: ["삭제한 노래", "is-muted"],
   NOT_AVAILABLE: ["음원 없음", "is-muted"],
 };
 
@@ -873,6 +1015,22 @@ function playable(item) {
 function trackPlayButton(title, onPlay) {
   const button = makeButton("btn btn-ghost icon-btn track-play", "play-fill", "", `${title}부터 재생`);
   button.addEventListener("click", () => onPlay(button));
+  return button;
+}
+
+function makeRestoreButton(item) {
+  const button = makeButton("btn btn-sm btn-outline-light", "arrow-counterclockwise", "되살리기");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await request(`/api/media/${item.track_id}/restore`, { method: "POST" });
+      showNotice(`'${item.title}' 노래를 되살렸어요. 플레이리스트에는 다시 담아 주세요.`);
+      await Promise.all([loadMediaLibrary(), reloadPlaylistsKeepingEdits()]);
+    } catch (error) {
+      showError(error);
+      button.disabled = false;
+    }
+  });
   return button;
 }
 
@@ -907,7 +1065,7 @@ function renderMediaLibrary() {
       status,
       playable(item)
         ? trackPlayButton(item.title, (button) => playLibrary(button, item.track_id))
-        : makeText("span", "play-slot", ""),
+        : item.status === "BLOCKED" ? makeRestoreButton(item) : makeText("span", "play-slot", ""),
     );
     return row;
   }));
@@ -1815,6 +1973,10 @@ const operationsHistory = document.querySelector("#operations-history");
 const historyLabels = {
   "player.sound_reconnected": "소리가 멈춰서 스피커를 다시 연결했어요",
   "player.vote_skip": "학생 스킵 투표로 다음 곡 재생",
+  "player.song_deleted": "관리자가 노래를 삭제했어요",
+  "player.song_disliked": "아쉬워요가 많이 모여서 노래를 삭제했어요",
+  "player.song_taken_out": "관리자가 이번 대기열에서 노래를 뺐어요",
+  "player.song_withdrawn": "신청한 사람이 노래를 뺐어요",
 };
 const operationsCard = document.querySelector("#operations-card");
 const emergencyStop = document.querySelector("#emergency-stop");
