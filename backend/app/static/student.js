@@ -93,6 +93,9 @@ async function apiRequest(url, options = {}) {
 /* ---------- 탭 (인기 신청곡 · 내 신청 · Wish List) ---------- */
 
 const tabButtons = [...document.querySelectorAll("[data-student-tab]")];
+
+/* 관리자가 휴대폰으로 볼 때 위쪽 메뉴에서 「노래 신청」이 바로 보이게 함 */
+document.querySelector("#admin-menu .is-active")?.scrollIntoView({ block: "nearest", inline: "center" });
 const tabPanels = [...document.querySelectorAll("[data-student-panel]")];
 
 function showTab(name) {

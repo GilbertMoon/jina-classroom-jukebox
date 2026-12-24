@@ -1,0 +1,35 @@
+{# 관리자 왼쪽 메뉴. 대시보드(page="dashboard")에서는 탭이고, 노래 신청 화면(page="request")에서는 대시보드로 가는 링크 #}
+{% macro tab(key, icon, label, active=false, badge=false) -%}
+  {% if page == "dashboard" -%}
+    <button id="tab-{{ key }}" class="dashboard-tab{{ " is-active" if active }}" type="button" role="tab" data-tab="{{ key }}" aria-controls="panel-{{ key }}" aria-selected="{{ "true" if active else "false" }}"><i class="bi bi-{{ icon }}" aria-hidden="true"></i><span>{{ label }}</span>
+      {%- if badge %} <span class="tab-badge d-none" data-tab-badge="{{ key }}">0</span>{% endif %}</button>
+  {%- else -%}
+    <a class="dashboard-tab" href="/admin{{ "" if active else "#" ~ key }}"><i class="bi bi-{{ icon }}" aria-hidden="true"></i><span>{{ label }}</span></a>
+  {%- endif %}
+{%- endmacro %}
+<aside class="app-sidebar">
+  <div class="sidebar-brand">
+    <span class="brand-mark" aria-hidden="true"><i class="bi bi-music-note-beamed"></i></span>
+    <span class="brand-name"><strong>Classroom</strong><span>Jukebox</span></span>
+  </div>
+
+  <nav id="admin-menu" class="side-nav" aria-label="관리자 메뉴"{% if page == "dashboard" %} role="tablist" aria-orientation="vertical"{% endif %}>
+    <p class="side-nav-label">재생</p>
+    {{ tab("playback", "disc", "지금 재생", active=true) }}
+    {{ tab("playlists", "music-note-list", "플레이리스트") }}
+    {{ tab("schedules", "alarm", "자동 스케줄") }}
+    <p class="side-nav-label">신청</p>
+    <a class="dashboard-tab{% if page == "request" %} is-active{% endif %}" href="/student"{% if page == "request" %} aria-current="page"{% endif %}><i class="bi bi-plus-circle" aria-hidden="true"></i><span>노래 신청</span></a>
+    {{ tab("requests", "inbox", "신청곡 승인", badge=true) }}
+    <p class="side-nav-label">관리</p>
+    {{ tab("media", "collection-play", "음원 라이브러리") }}
+    {{ tab("users", "person-check", "가입 승인", badge=true) }}
+  </nav>
+
+  <div class="sidebar-foot">
+    {% set initial = user.name[:1] %}
+    <span class="avatar avatar-sm" aria-hidden="true">{{ initial }}</span>
+    <span class="who"><strong>{{ user.name }}</strong><span>관리자</span></span>
+    <button id="logout-button" class="btn btn-sm btn-ghost icon-btn" type="button" title="로그아웃" aria-label="로그아웃"><i class="bi bi-box-arrow-right" aria-hidden="true"></i></button>
+  </div>
+</aside>

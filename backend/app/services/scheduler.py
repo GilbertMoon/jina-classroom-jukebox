@@ -13,6 +13,7 @@ from backend.app.models import PlaybackEvent, Playlist, PlaylistItem, Schedule
 from backend.app.services.emergency import is_emergency_stopped, playback_lock
 from backend.app.services.player import PlayerError, player
 from backend.app.services.request_line import follow_with_requests, load_queue, player_track
+from backend.app.services.sound_watch import run_sound_watch
 
 
 class ScheduleRunner:
@@ -232,6 +233,15 @@ def start_schedule_service() -> None:
         coalesce=True,
         max_instances=1,
         next_run_time=datetime.now(timezone.utc),
+    )
+    job_scheduler.add_job(
+        run_sound_watch,
+        "interval",
+        seconds=1,
+        id="jukebox-sound-watch",
+        replace_existing=True,
+        coalesce=True,
+        max_instances=1,
     )
     job_scheduler.start()
 

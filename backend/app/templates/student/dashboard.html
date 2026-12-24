@@ -10,24 +10,28 @@
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-14" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-15" rel="stylesheet">
   </head>
-  <body class="student-body">
+  {% set is_admin = user.role == "ADMIN" %}
+  <body class="student-body{{ " is-admin" if is_admin }}">
+    {% if is_admin %}
+    <div class="app-shell">
+    {% set page = "request" %}
+    {% include "admin/_sidebar.html" %}
+    {% else %}
     <header class="student-topbar">
       <div class="d-flex align-items-center gap-2">
         <span class="brand-mark" aria-hidden="true"><i class="bi bi-music-note-beamed"></i></span>
         <span class="brand-name"><strong>Classroom</strong><span>Jukebox</span></span>
       </div>
       <div class="d-flex align-items-center gap-2">
-        {% if user.role == "ADMIN" %}
-        <a class="btn btn-sm btn-outline-light topbar-link" href="/admin"><i class="bi bi-speedometer2" aria-hidden="true"></i><span>관리자 화면</span></a>
-        {% endif %}
         {% set initial = user.name[:1] %}
         <span class="avatar avatar-sm" aria-hidden="true">{{ initial }}</span>
         <span class="small fw-semibold d-none d-sm-inline">{{ user.name }}</span>
         <button id="logout-button" class="btn btn-sm btn-ghost icon-btn" type="button" title="로그아웃" aria-label="로그아웃"><i class="bi bi-box-arrow-right" aria-hidden="true"></i></button>
       </div>
     </header>
+    {% endif %}
 
     <main class="student-main">
       <div id="student-alert" class="alert d-none" role="alert"></div>
@@ -113,6 +117,7 @@
         <div id="wish-list" class="track-list" aria-live="polite"></div>
       </section>
     </main>
+    {% if is_admin %}</div>{% endif %}
 
     <!-- YouTube 노래 찾기: 넓은 화면은 오른쪽에 나란히, 휴대폰은 전체 화면 -->
     <aside id="yt-panel" class="yt-panel" role="dialog" aria-labelledby="yt-panel-title" hidden>
@@ -144,7 +149,7 @@
         <p class="track-title" data-bind="track-title"></p>
         <p class="track-sub" data-bind="track-artist"></p>
       </div>
-      <button id="skip-vote" class="btn btn-sm skip-btn" type="button" aria-pressed="false"{% if user.role == "ADMIN" %} disabled title="스킵 투표는 학생만 할 수 있어요"{% endif %}>
+      <button id="skip-vote" class="btn btn-sm skip-btn" type="button" aria-pressed="false"{% if is_admin %} disabled title="스킵 투표는 학생만 할 수 있어요"{% endif %}>
         <span class="skip-btn-label"><i class="bi bi-skip-end-fill" aria-hidden="true"></i><span data-bind="skip-label">스킵 투표</span></span>
         <span class="skip-btn-count" data-bind="skip-count">0/5명</span>
       </button>
@@ -160,7 +165,7 @@
     </nav>
 
     <script src="{{ url_for('static', path='/ui.js') }}?v=20261221-song" defer></script>
-    <script src="{{ url_for('static', path='/student.js') }}?v=20261224-12" defer></script>
-    <script src="{{ url_for('static', path='/youtube-panel.js') }}?v=20261224-8" defer></script>
+    <script src="{{ url_for('static', path='/student.js') }}?v=20261224-13" defer></script>
+    <script src="{{ url_for('static', path='/youtube-panel.js') }}?v=20261224-9" defer></script>
   </body>
 </html>

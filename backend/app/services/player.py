@@ -319,5 +319,12 @@ class PlayerManager:
     def set_muted(self, muted: bool) -> dict[str, Any]:
         return self._backend.set_muted(muted)
 
+    def sound_position(self) -> tuple[str, float] | None:
+        """Return the playing song and its exact time when a real speaker is used."""
+        return self._backend.sound_position() if self._backend_name == "mpd" else None
+
+    def reopen_sound(self) -> None:
+        self._backend.reopen_sound()
+
 
 player = PlayerManager()

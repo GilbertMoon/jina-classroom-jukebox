@@ -1812,6 +1812,10 @@ elements.playerRefreshButton.addEventListener("click", () => refreshPlayer({ sil
 
 const operationsStatus = document.querySelector("#operations-status");
 const operationsHistory = document.querySelector("#operations-history");
+const historyLabels = {
+  "player.sound_reconnected": "소리가 멈춰서 스피커를 다시 연결했어요",
+  "player.vote_skip": "학생 스킵 투표로 다음 곡 재생",
+};
 const operationsCard = document.querySelector("#operations-card");
 const emergencyStop = document.querySelector("#emergency-stop");
 const emergencyRelease = document.querySelector("#emergency-release");
@@ -1854,7 +1858,7 @@ async function refreshOperationsHistory() {
   try {
     const { controls, playback } = await request("/api/player/operations/history", { silent: true });
     const rows = [
-      ...controls.map(({ action, at }) => ({ label: action, at })),
+      ...controls.map(({ action, at }) => ({ label: historyLabels[action] || action, at })),
       ...playback.map(({ result, at, error_code }) => ({
         label: error_code ? `${result} · ${error_code}` : result, at,
       })),
