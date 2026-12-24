@@ -1,4 +1,5 @@
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -38,6 +39,7 @@ from backend.app.services.player import (
 from backend.app.services.request_line import (
     LoadedQueue,
     follow_with_requests,
+    leave_request_line,
     load_queue,
     player_track,
     queued_track_id,
@@ -405,6 +407,29 @@ def delete_queued_song(item_id: str, user: AdminUserWithCsrf, db: DatabaseSessio
                 reason="관리자가 재생 목록에서 삭제했어요.",
                 admin_id=user.id,
             )
+        return enrich_player_status(run_player_command(player.status), db)
+
+
+@router.post("/queue/{item_id}/take-out")
+def take_song_out_of_this_queue(item_id: str, user: AdminUserWithCsrf, db: DatabaseSession):
+    """Skip a song that has not started yet, only until another queue is loaded.
+
+    Playlists, the media library and the song's request stay as they are.
+    """
+    with playback_lock:
+        if not run_player_command(partial(take_out_of_queue, item_id, keep_current=True)):
+            if queued_track_id(run_player_command(player.status)["current_track"]) == item_id:
+                raise HTTPException(409, "이미 재생을 시작한 노래는 대기열에서 뺄 수 없습니다.")
+            raise HTTPException(404, "이미 대기열에 없는 노래입니다.")
+        leave_request_line(db, item_id)
+        db.add(
+            ControlAuditLog(
+                admin_id=user.id,
+                action="player.song_taken_out",
+                payload={"track_id": item_id},
+            )
+        )
+        db.commit()
         return enrich_player_status(run_player_command(player.status), db)
 
 

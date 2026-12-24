@@ -267,9 +267,15 @@ function renderQueue(state) {
     row.append(rank, makeCover(track.title, thumbByTrack.get(String(track.id)), "sm"), main);
     if (waiting.includes(index)) row.append(makeText("span", "queue-request", `신청곡 ${waiting.indexOf(index) + 1}`));
     if (index === next) row.append(makeText("span", "queue-next", next === current ? "다시 재생" : "다음 곡"));
+    const started = index === current && state.playback_state !== "stopped";
+    // 셔플이나 전체 반복이면 앞에 있는 곡도 다시 나올 수 있음
+    const played = index < current && !state.shuffle && state.repeat_mode !== "all";
+    const actions = makeText("div", "queue-actions", "");
+    if (!started && !played) actions.append(makeQueueTakeOut(track));
+    actions.append(makeQueueDelete(track));
     row.append(
       makeText("span", "track-meta", track.duration_seconds ? formatTime(track.duration_seconds) : "—"),
-      makeQueueDelete(track),
+      actions,
     );
     return row;
   });
@@ -304,8 +310,29 @@ function makeDislikeCount(count) {
   return label;
 }
 
+/* 이번 대기열에서만 빼기: 플레이리스트와 라이브러리에는 그대로 남음 */
+function makeQueueTakeOut(track) {
+  const button = makeButton(
+    "btn btn-sm btn-ghost queue-take-out", "dash-circle", "대기열에서 빼기",
+    `'${track.title}' 이번 대기열에서 빼기 · 플레이리스트에는 남아요`,
+  );
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      render(await request(`/api/player/queue/${encodeURIComponent(track.id)}/take-out`, { method: "POST" }));
+      showNotice(`'${track.title}' 노래를 이번 대기열에서 뺐어요. 플레이리스트에는 그대로 있어요.`);
+    } catch (error) {
+      // 서버에 닿지 못하면 브라우저가 영어 오류를 주므로 바꿔서 알림
+      showError(error instanceof TypeError
+        ? new Error("서버에 연결하지 못했어요. 연결되면 다시 빼 주세요.") : error);
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
 function makeQueueDelete(track) {
-  const button = makeButton("btn btn-sm btn-ghost queue-delete", "trash3", "삭제", `'${track.title}' 삭제`);
+  const button = makeButton("btn btn-sm btn-ghost queue-delete", "trash3", "삭제", `'${track.title}' 모든 플레이리스트에서 삭제`);
   button.addEventListener("click", async () => {
     if (!window.confirm(`'${track.title}' 노래를 삭제할까요?\n\n지금 재생과 모든 플레이리스트에서 빠져요.\n실수로 지웠으면 「음원 라이브러리」에서 되살릴 수 있어요.`)) return;
     button.disabled = true;
@@ -1867,6 +1894,7 @@ const historyLabels = {
   "player.vote_skip": "학생 스킵 투표로 다음 곡 재생",
   "player.song_deleted": "관리자가 노래를 삭제했어요",
   "player.song_disliked": "싫어요가 많이 모여서 노래를 삭제했어요",
+  "player.song_taken_out": "관리자가 이번 대기열에서 노래를 뺐어요",
   "player.song_withdrawn": "신청한 사람이 노래를 뺐어요",
 };
 const operationsCard = document.querySelector("#operations-card");

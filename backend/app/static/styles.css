@@ -2043,8 +2043,15 @@ section[id] { scroll-margin-top: 1rem; }
 /* 관리자에게만 보이는 싫어요 개수 */
 .dislike-count { color: #ffb27a; font-weight: 700; white-space: nowrap; }
 
-/* 지금 재생 목록의 삭제 버튼 */
-.queue-delete { flex-shrink: 0; min-height: 2.25rem; white-space: nowrap; }
+/* 지금 재생 목록의 대기열에서 빼기 · 삭제 버튼. 좁으면 곡 이름 아래 줄로 내려감 */
+#current-queue { container-type: inline-size; }
+.queue-actions { display: flex; flex-shrink: 0; gap: 0.15rem; }
+.queue-actions .btn { flex-shrink: 0; min-height: 2.25rem; white-space: nowrap; }
+@container (max-width: 44rem) {
+  #current-queue .track-row { flex-wrap: wrap; row-gap: 0; }
+  #current-queue .track-main { flex-basis: 0; }
+  .queue-actions { flex-basis: 100%; justify-content: flex-end; }
+}
 .queue-delete:hover { color: #ff8a8a; }
 
 /* 학생 화면: 지금 교실에서 나오는 곡 (떠 있는 작은 카드) */
