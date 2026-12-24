@@ -218,8 +218,7 @@ class MpdPlayer:
     def reopen_sound(self) -> None:
         """Open a new speaker connection, keeping the song, its time and the queue order.
 
-        The commands go out as one list, so a lost connection cannot leave the
-        output switched off.
+        Submit the commands together to avoid gaps between network writes.
         """
         with self._client() as client:
             outputs = [
@@ -227,6 +226,8 @@ class MpdPlayer:
                 for output in client.outputs()
                 if output.get("outputenabled") == "1"
             ]
+            if not outputs:
+                raise PlayerConnectionError("No enabled MPD output to reopen.")
             client.command_list_ok_begin()
             client.pause(1)
             for output in outputs:

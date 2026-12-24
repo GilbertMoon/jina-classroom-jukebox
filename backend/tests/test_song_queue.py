@@ -608,7 +608,9 @@ class StuckSpeakerClient:
 
 
 @pytest.fixture
-def stuck_speaker(tmp_path):
+def stuck_speaker(tmp_path, monkeypatch):
+    monkeypatch.setattr(sound_watch_service, "SessionLocal", app.state.testing_session)
+    monkeypatch.setattr(sound_watch_service, "sound_watch", SoundWatch())
     state = {"calls": [], "state": "play", "songid": "7", "elapsed": "0.000", "random": "1"}
     player.use_backend(
         MpdPlayer(
@@ -665,10 +667,8 @@ def test_moving_or_paused_song_is_left_alone(stuck_speaker) -> None:
 
 
 def test_reopened_sound_is_written_to_the_history(stuck_speaker, monkeypatch) -> None:
-    monkeypatch.setattr(sound_watch_service, "SessionLocal", app.state.testing_session)
-    sound_watch_service.sound_watch.reset()
     clock = iter(range(100, 200))
-    monkeypatch.setattr(sound_watch_service.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(sound_watch_service, "monotonic", lambda: next(clock))
     for _ in range(4):
         sound_watch_service.run_sound_watch()
     with session() as db:
@@ -688,3 +688,49 @@ def test_requests_stay_next_after_stop_and_play(stuck_speaker) -> None:
     stuck_speaker.update(state="play", calls=[])
     player.play(1)
     assert not [call for call in stuck_speaker["calls"] if call[0] == "prioid"]
+
+
+def test_failed_reconnects_are_bounded(stuck_speaker, monkeypatch) -> None:
+    clock = iter(range(40))
+    monkeypatch.setattr(sound_watch_service, "monotonic", lambda: next(clock))
+    attempts = []
+
+    def record_failure():
+        attempts.append(1)
+        raise PlayerConnectionError("No output")
+
+    monkeypatch.setattr(player, "reopen_sound", record_failure)
+    for _ in range(40):
+        sound_watch_service.run_sound_watch()
+    assert len(attempts) == 3
+    with session() as db:
+        assert db.scalar(select(ControlAuditLog)) is None
+
+
+def test_progress_does_not_refill_retries_for_the_same_song(stuck_speaker) -> None:
+    watch = SoundWatch()
+    for now in range(40):
+        stuck_speaker["elapsed"] = str(2 * (now // 5))
+        watch.check(now)
+    assert reopen_count(stuck_speaker) == 3
+
+
+def test_emergency_blocks_speaker_recovery(stuck_speaker) -> None:
+    from backend.app.services.emergency import set_emergency_stopped
+
+    with session() as db:
+        set_emergency_stopped(db, True)
+        db.commit()
+    watch = SoundWatch()
+    for now in range(10):
+        assert not watch.check(now)
+    assert not any(call[0] == "pause" for call in stuck_speaker["calls"])
+
+
+def test_disabled_outputs_stay_disabled(stuck_speaker, monkeypatch) -> None:
+    monkeypatch.setattr(StuckSpeakerClient, "outputs", lambda self: [])
+    watch = SoundWatch()
+    assert not watch.check(0)
+    with pytest.raises(PlayerConnectionError):
+        watch.check(3)
+    assert not any(call[0] == "pause" for call in stuck_speaker["calls"])

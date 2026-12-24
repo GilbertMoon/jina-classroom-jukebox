@@ -1,11 +1,11 @@
 """곡을 넘긴 뒤 스피커 연결이 멈추면(시간이 안 흐르면) 연결만 새로 여는 감시."""
 
 import logging
-import time
+from time import monotonic
 
 from backend.app.database import SessionLocal
 from backend.app.models import ControlAuditLog
-from backend.app.services.emergency import playback_lock
+from backend.app.services.emergency import is_emergency_stopped, playback_lock
 from backend.app.services.player import PlayerError, player
 
 
@@ -25,7 +25,6 @@ class SoundWatch:
         self._elapsed = 0.0
         self._moved_at = 0.0
         self._attempts = 0
-        self._reopened_at = 0.0
 
     def check(self, now: float) -> bool:
         """Reopen the sound when the playing song's time stands still.
@@ -33,23 +32,31 @@ class SoundWatch:
         It gives up after a few attempts, because a missing speaker needs a person.
         """
         with playback_lock:
-            position = player.sound_position()
+            try:
+                position = player.sound_position()
+            except PlayerError:
+                # An unreadable sample is not evidence of stalled playback.
+                self._moved_at = now
+                raise
             if position is None:
                 self.reset()
                 return False
             song, elapsed = position
             if song != self._song or elapsed != self._elapsed:
-                # A new connection may nudge the time a little without playing on.
-                if song != self._song or abs(elapsed - self._reopened_at) > 1:
+                if song != self._song:
                     self._attempts = 0
                 self._song, self._elapsed = song, elapsed
                 self._moved_at = now
                 return False
             if now - self._moved_at < STALLED_SECONDS or self._attempts >= MAX_ATTEMPTS:
                 return False
-            self._attempts += 1
-            self._reopened_at = elapsed
             self._moved_at = now
+            with SessionLocal() as db:
+                if is_emergency_stopped(db):
+                    return False
+            # Count failed commands too. Only a new song or stopped playback
+            # should grant another set of attempts.
+            self._attempts += 1
             player.reopen_sound()
             return True
 
@@ -59,9 +66,8 @@ sound_watch = SoundWatch()
 
 def run_sound_watch() -> None:
     try:
-        reopened = sound_watch.check(time.monotonic())
+        reopened = sound_watch.check(monotonic())
     except PlayerError:
-        sound_watch.reset()
         return
     if reopened:
         logger.warning("Playback time stood still, reopened the speaker connection.")
