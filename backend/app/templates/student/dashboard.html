@@ -10,7 +10,7 @@
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-2" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-8" rel="stylesheet">
   </head>
   <body class="student-body">
     <header class="student-topbar">
@@ -43,7 +43,7 @@
             <div class="col-12">
               <label for="youtube-url" class="visually-hidden">YouTube 영상 주소</label>
               <div class="url-bar">
-                <a id="youtube-shortcut" class="url-shortcut" href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer" title="새 탭에서 YouTube 열기" aria-label="새 탭에서 YouTube 열기"><i class="bi bi-youtube" aria-hidden="true"></i></a>
+                <a id="youtube-shortcut" class="url-shortcut" href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer" title="YouTube에서 노래 찾기" aria-label="YouTube에서 노래 찾기"><i class="bi bi-youtube" aria-hidden="true"></i></a>
                 <input id="youtube-url" name="youtube_url" type="url" class="form-control" placeholder="YouTube 주소 붙여 넣기" required>
               </div>
             </div>
@@ -111,6 +111,28 @@
       </section>
     </main>
 
+    <!-- YouTube 노래 찾기: 넓은 화면은 오른쪽에 나란히, 휴대폰은 전체 화면 -->
+    <aside id="yt-panel" class="yt-panel" role="dialog" aria-labelledby="yt-panel-title" hidden>
+      <header class="yt-panel-head">
+        <h2 id="yt-panel-title"><i class="bi bi-youtube" aria-hidden="true"></i>노래 찾기</h2>
+        <button id="yt-close" class="btn btn-ghost icon-btn" type="button" title="닫기" aria-label="노래 찾기 닫기"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+      </header>
+      <form id="yt-search-form" class="yt-search" role="search">
+        <label for="yt-query" class="visually-hidden">노래 제목이나 가수</label>
+        <input id="yt-query" type="search" class="form-control" maxlength="100" placeholder="노래 제목이나 가수" enterkeyhint="search" autocomplete="off" required>
+        <button id="yt-search-button" class="btn btn-primary" type="submit"><i class="bi bi-search" aria-hidden="true"></i><span>검색</span></button>
+      </form>
+      <div id="yt-player" class="yt-player" hidden></div>
+      <div class="yt-scroll">
+        <p id="yt-status" class="yt-status" role="status">찾고 싶은 노래를 검색해 보세요. 그림을 누르면 미리 들을 수 있어요.</p>
+        <div id="yt-results"></div>
+      </div>
+      <footer class="yt-panel-foot">
+        <span>찾는 노래가 없나요?</span>
+        <a href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i><span>YouTube 직접 열기</span></a>
+      </footer>
+    </aside>
+
     <!-- 지금 교실에서 나오는 곡 (보기만) -->
     <aside id="mini-player" class="mini-player d-none" aria-label="지금 교실에서 재생 중인 곡">
       <span class="cover cover-sm" data-cover="current" aria-hidden="true"></span>
@@ -132,5 +154,6 @@
 
     <script src="{{ url_for('static', path='/ui.js') }}?v=20261221-song" defer></script>
     <script src="{{ url_for('static', path='/student.js') }}?v=20261221-song" defer></script>
+    <script src="{{ url_for('static', path='/youtube-panel.js') }}?v=20261224-8" defer></script>
   </body>
 </html>
