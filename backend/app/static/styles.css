@@ -2061,6 +2061,84 @@ section[id] { scroll-margin-top: 1rem; }
 
 .student-body.has-mini-player .student-main { padding-bottom: 7rem; }
 
+/* 스킵 투표: 5명이 누르면 다음 노래로 */
+.skip-btn {
+  --bs-btn-color: var(--text);
+  --bs-btn-bg: rgba(255, 255, 255, 0.08);
+  --bs-btn-border-color: var(--line-strong);
+  --bs-btn-hover-color: #fff;
+  --bs-btn-hover-bg: rgba(255, 255, 255, 0.14);
+  --bs-btn-hover-border-color: var(--line-strong);
+  --bs-btn-disabled-color: var(--text-muted);
+  --bs-btn-disabled-bg: transparent;
+  --bs-btn-disabled-border-color: var(--line);
+  --bs-btn-disabled-opacity: 1;
+  border-radius: 0.8rem;
+  flex-shrink: 0;
+  font-weight: 700;
+  line-height: 1.25;
+  min-height: 2.75rem;
+  white-space: nowrap;
+}
+
+.skip-btn.is-voted {
+  --bs-btn-color: var(--pink);
+  --bs-btn-bg: rgba(255, 111, 174, 0.14);
+  --bs-btn-border-color: rgba(255, 111, 174, 0.45);
+  --bs-btn-hover-color: var(--pink);
+  --bs-btn-hover-bg: rgba(255, 111, 174, 0.2);
+  --bs-btn-hover-border-color: rgba(255, 111, 174, 0.45);
+}
+
+.skip-btn-label {
+  align-items: center;
+  display: flex;
+  gap: 0.25rem;
+}
+
+.skip-btn-count {
+  display: block;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 신청곡 승인: 음원을 받으면 담을 플레이리스트 */
+.auto-add-bar {
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 0.9rem;
+  padding: 0.85rem 1rem;
+}
+
+.auto-add-bar .form-select {
+  flex: 0 1 20rem;
+  width: auto;
+}
+
+.auto-add-bar .item-meta { flex: 1 1 100%; }
+
+.queue-request {
+  background: rgba(255, 111, 174, 0.14);
+  border-radius: 999px;
+  color: var(--pink);
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.15rem 0.5rem;
+}
+
+.queue-divider {
+  border-top: 1px solid var(--line);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  margin: 0.4rem 0 0.2rem;
+  padding: 0.65rem 0.5rem 0.15rem;
+}
+
 .bottom-tabbar .count-chip {
   font-size: 0.62rem;
   padding: 0.05rem 0.35rem;
@@ -2153,15 +2231,15 @@ section[id] { scroll-margin-top: 1rem; }
 
   .player-bar {
     gap: 0.6rem;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     padding: 0 0.75rem;
   }
 
   .player-bar .player-now .cover { --size: 2.75rem; }
   .player-center { flex-direction: row; }
   .player-buttons { gap: 0.4rem; }
-  .player-buttons .hide-sm,
-  .player-side { display: none; }
+  .player-side { gap: 0.4rem; }
+  .player-side .form-range { width: 6.5rem; }
 
   .player-progress {
     left: 0;
@@ -2195,6 +2273,7 @@ section[id] { scroll-margin-top: 1rem; }
 
 @media (max-width: 575.98px) {
   .track-card-body { margin-left: 0; }
+  .skip-btn { flex-direction: column; gap: 0; }
   .track-row { gap: 0.7rem; }
   .track-card .cover-lg { --size: 3rem; }
   .request-form-actions .btn { flex: 1 1 100%; }
@@ -2202,22 +2281,30 @@ section[id] { scroll-margin-top: 1rem; }
   .now-hero-cover .cover { --size: 8rem; }
 }
 
-@media (max-width: 575.98px) {
+/* 한 줄에 다 안 들어가는 폭: 위에 곡 이름 · 볼륨, 아래에 재생 버튼 */
+@media (max-width: 767.98px) {
   .player-bar {
     height: auto;
     min-height: var(--player-h);
-    grid-template-columns: 1fr;
-    gap: 0.1rem;
-    padding: 0.55rem 0.8rem calc(0.4rem + env(safe-area-inset-bottom));
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.1rem 0.6rem;
+    padding: 0.45rem 0.8rem calc(0.4rem + env(safe-area-inset-bottom));
   }
   .app-shell { padding-bottom: calc(7rem + env(safe-area-inset-bottom)); }
-  .player-now, .player-center { justify-content: center; }
+  .player-center { grid-column: 1 / -1; grid-row: 2; justify-content: center; }
   .player-bar .player-now .cover { --size: 1.65rem; }
+  .player-now { gap: 0.6rem; }
   .player-now .min-w-0 { display: flex; align-items: baseline; gap: 0.55rem; }
   .player-now .track-title { font-size: 0.85rem; }
   .player-now .track-sub { margin: 0; }
-  .player-buttons, .now-hero-controls { justify-content: space-between; gap: 0; width: 100%; }
-  .player-buttons { max-width: 21rem; }
+  .player-buttons { justify-content: space-between; gap: 0; max-width: 21rem; width: 100%; }
+  .player-side .icon-btn { height: 2.25rem; width: 2.25rem; }
+}
+
+@media (max-width: 575.98px) {
+  .player-side .form-range { width: 5.5rem; }
+  #volume-value { display: none; }
+  .now-hero-controls { justify-content: space-between; gap: 0; width: 100%; }
   .now-hero { gap: 1rem; padding: 1.2rem; }
   .now-hero-controls .play-btn { height: 3rem; width: 3rem; }
   .stop-button { margin: 0; }

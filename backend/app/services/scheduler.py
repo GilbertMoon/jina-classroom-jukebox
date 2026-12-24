@@ -11,8 +11,8 @@ from sqlalchemy.orm import Session, selectinload
 from backend.app.database import SessionLocal
 from backend.app.models import PlaybackEvent, Playlist, PlaylistItem, Schedule
 from backend.app.services.emergency import is_emergency_stopped, playback_lock
-from backend.app.services.player import Track as PlayerTrack
 from backend.app.services.player import PlayerError, player
+from backend.app.services.request_line import follow_with_requests, load_queue, player_track
 
 
 class ScheduleRunner:
@@ -25,6 +25,7 @@ class ScheduleRunner:
     def reset(self) -> None:
         self.current_schedule_id: UUID | None = None
         self.current_event_id: UUID | None = None
+        self.current_playlist_id: UUID | None = None
         self.current_track_ids: tuple[UUID, ...] = ()
         self.fade_start_volume: int | None = None
         self.applied_volume: int | None = None
@@ -33,6 +34,15 @@ class ScheduleRunner:
     def is_current(self, schedule_id: UUID) -> bool:
         """Return whether the given schedule owns the current time slot."""
         return self.current_schedule_id == schedule_id
+
+    def accept_added_track(self, playlist_id: UUID, track_id: UUID) -> None:
+        """Keep the slot playing when a request joins its playlist automatically.
+
+        Without this the next tick would see a changed playlist and start it over.
+        Call under playback_lock.
+        """
+        if self.current_schedule_id is not None and self.current_playlist_id == playlist_id:
+            self.current_track_ids = (*self.current_track_ids, track_id)
 
     def _in_fade_window(self, schedule: Schedule, now: datetime) -> bool:
         local_now = now.astimezone(ZoneInfo(schedule.timezone))
@@ -117,26 +127,21 @@ class ScheduleRunner:
                 return
             self._complete_current_event(now, db)
             self.current_track_ids = track_ids
+            self.current_playlist_id = active.playlist_id
             self.fade_start_volume = None
             self.started_playback = False
             try:
-                player.load_playlist(
-                    [
-                        PlayerTrack(
-                            id=str(item.track.id),
-                            title=item.track.title,
-                            artist=item.track.artist_or_channel or "가수 미입력",
-                            duration_seconds=item.track.duration_seconds or 0,
-                            media_path=item.track.media_path,
-                        )
-                        for item in ordered_items
-                    ],
-                    name=active.playlist.name,
+                loaded = load_queue(
+                    db,
+                    [player_track(item.track) for item in ordered_items],
+                    active.playlist.name,
+                    now=now,
                 )
                 if is_emergency_stopped(db):
                     return
                 player.set_volume(active.volume)
-                player.play()
+                player.play(loaded.position)
+                follow_with_requests(db, loaded)
                 self.applied_volume = active.volume
                 self.started_playback = True
             except PlayerError as exc:
@@ -154,7 +159,7 @@ class ScheduleRunner:
                 self.current_event_id = failed_event.id
                 return
             event = PlaybackEvent(
-                track_id=ordered_items[0].track.id,
+                track_id=UUID(loaded.first.id),
                 schedule_id=active.id,
                 started_at=now.astimezone(timezone.utc),
                 result="RUNNING",

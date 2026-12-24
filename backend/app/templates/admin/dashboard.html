@@ -16,7 +16,7 @@
     >
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-10" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-14" rel="stylesheet">
   </head>
   <body>
     {% macro transport(large=false) %}
@@ -169,7 +169,7 @@
                   <div class="playlist-actions">
                     <button id="playlist-play-button" class="btn play-btn is-accent play-btn-lg" type="button" title="순차 재생" aria-label="플레이리스트 순차 재생"><i class="bi bi-play-fill" aria-hidden="true"></i></button>
                     <button id="playlist-shuffle-button" class="btn btn-ghost icon-btn icon-btn-lg" type="button" title="셔플 재생" aria-label="플레이리스트 셔플 재생"><i class="bi bi-shuffle" aria-hidden="true"></i></button>
-                    <button id="playlist-save-button" class="btn btn-sm btn-outline-light" type="button"><i class="bi bi-check2" aria-hidden="true"></i><span>순서 저장</span></button>
+                    <button id="playlist-save-button" class="btn btn-sm btn-outline-light" type="button"><i class="bi bi-check2" aria-hidden="true"></i><span>변경 저장</span></button>
                     <details class="playlist-more">
                       <summary class="btn btn-ghost icon-btn" title="목록 관리" aria-label="목록 관리"><i class="bi bi-three-dots" aria-hidden="true"></i></summary>
                       <div class="panel">
@@ -336,6 +336,11 @@
               <button class="btn btn-sm" type="button" data-review-filter="needs_media">음원 등록 대기</button>
               <button class="btn btn-sm" type="button" data-review-filter="done">완료·반려</button>
             </div>
+            <div class="auto-add-bar mb-3">
+              <label class="form-label mb-0" for="auto-playlist"><i class="bi bi-music-note-list me-1" aria-hidden="true"></i>음원을 받으면 담을 플레이리스트</label>
+              <select id="auto-playlist" class="form-select form-select-sm"></select>
+              <p class="item-meta mb-0">받은 곡은 목록 맨 뒤에 저절로 담기고, 신청한 순서대로 먼저 나와요. 신청곡이 다 나오면 랜덤 재생으로 바뀌어요.</p>
+            </div>
             <div id="review-list" class="card-stack" aria-live="polite"></div>
           </section>
         </div>
@@ -405,6 +410,6 @@
     </footer>
 
     <script src="{{ url_for('static', path='/ui.js') }}?v=20261221-song" defer></script>
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261224-9" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261224-12" defer></script>
   </body>
 </html>

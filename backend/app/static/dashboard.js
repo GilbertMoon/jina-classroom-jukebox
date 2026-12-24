@@ -27,6 +27,7 @@ const elements = {
   userRefreshButton: document.querySelector("#user-refresh-button"),
   reviewFilters: document.querySelector("#review-filters"),
   reviewList: document.querySelector("#review-list"),
+  autoPlaylist: document.querySelector("#auto-playlist"),
   reviewRefreshButton: document.querySelector("#review-refresh-button"),
   mediaLibraryList: document.querySelector("#media-library-list"),
   mediaRefreshButton: document.querySelector("#media-refresh-button"),
@@ -84,6 +85,7 @@ let readyTracks = [];
 let playlists = [];
 let selectedPlaylistId = null;
 let editingTrackIds = [];
+let autoPlaylist = null;
 let schedules = [];
 let mediaItems = null;
 let lastPlayerState = null;
@@ -123,6 +125,25 @@ function renderConnection(backend, connected) {
   elements.connectionTitle.textContent = "개발용 모의 플레이어 모드";
   elements.connectionDescription.textContent =
     "현재 메모리 모의 재생기로 동작 중입니다. 실제 소리를 내려면 PLAYER_BACKEND=mpd로 전환하세요.";
+}
+
+/* 재생기가 알려 준 시간이 그대로면 소리가 안 나가는 중이므로 화면만 앞서 가지 않음 */
+let progressSample = null;
+let progressStalled = false;
+
+function restartProgressCheck() {
+  progressSample = null;
+  progressStalled = false;
+}
+
+function checkProgress(state) {
+  const key = `${state.queue_version}:${state.current_index}:${state.progress_seconds}`;
+  if (state.playback_state !== "playing") {
+    progressSample = null;
+  } else if (progressSample?.key !== key) {
+    progressSample = { key, at: performance.now() };
+  }
+  progressStalled = Boolean(progressSample) && performance.now() - progressSample.at > 4000;
 }
 
 function renderProgress(elapsedSeconds, durationSeconds) {
@@ -228,6 +249,11 @@ function renderQueue(state) {
   if (key === queueDisplayKey) return;
   queueDisplayKey = key;
   elements.queue.classList.toggle("is-shuffled", state.shuffle);
+  const waiting = queueSnapshot.items
+    .map((track, index) => ({ index, priority: track.request_priority }))
+    .filter((item) => item.priority > 0 && item.index !== current)
+    .sort((a, b) => b.priority - a.priority)
+    .map((item) => item.index);
   const rows = queueSnapshot.items.map((track, index) => {
     const row = makeRow();
     const rank = makeText("span", "track-rank", String(index + 1));
@@ -237,16 +263,21 @@ function renderQueue(state) {
     }
     row.append(rank, makeCover(track.title, thumbByTrack.get(String(track.id)), "sm"),
       makeTrackMain(track.title, track.artist));
+    if (waiting.includes(index)) row.append(makeText("span", "queue-request", `신청곡 ${waiting.indexOf(index) + 1}`));
     if (index === next) row.append(makeText("span", "queue-next", next === current ? "다시 재생" : "다음 곡"));
     row.append(makeText("span", "track-meta", track.duration_seconds ? formatTime(track.duration_seconds) : "—"));
     return row;
   });
-  // MPD only reveals the next shuffled song. Keep the remaining rows in library order.
+  // MPD only reveals the next shuffled song. Requests play first, and the remaining
+  // rows stay in library order.
   if (state.shuffle && rows[current]) {
-    const first = [rows[current]];
-    if (rows[next] && next !== current) first.push(rows[next]);
-    const others = rows.filter((_, index) => index !== current && index !== next);
-    elements.queue.replaceChildren(...first, ...others);
+    const first = [current, ...waiting];
+    if (rows[next] && !first.includes(next)) first.push(next);
+    const others = rows.filter((_, index) => !first.includes(index));
+    const divider = waiting.length && others.length
+      ? [makeText("p", "queue-divider", "신청곡이 다 나오면 아래 곡이 랜덤으로 나와요")]
+      : [];
+    elements.queue.replaceChildren(...first.map((index) => rows[index]), ...divider, ...others);
     elements.queue.scrollTop = 0;
   } else {
     elements.queue.replaceChildren(...rows);
@@ -265,9 +296,17 @@ function render(state) {
     current_track: { ...state.current_track },
   };
   renderConnection(state.backend || state.connection || "fake", state.connected !== false);
+  if (progressStalled) {
+    elements.connectionBadge.className = "status-pill is-warning";
+    elements.connectionBadge.textContent = "소리 확인 필요";
+    elements.connectionDescription.textContent =
+      "재생 중인데 시간이 흐르지 않아요. 스피커가 꺼졌거나 연결이 끊겼는지 확인해 주세요.";
+  }
 
   const playing = state.playback_state === "playing";
-  const [label, tone] = stateLabels[state.playback_state] || stateLabels.stopped;
+  const [label, tone] = progressStalled
+    ? ["소리 확인 필요", "is-warning"]
+    : stateLabels[state.playback_state] || stateLabels.stopped;
   document.querySelectorAll('[data-bind="state"]').forEach((pill) => {
     pill.classList.remove("is-muted", "is-success", "is-warning");
     pill.classList.add(tone);
@@ -655,10 +694,10 @@ function createYtDlpDownloadForm(item) {
       await Promise.all([
         loadReviewList(),
         loadMediaLibrary(),
-        loadPlaylistBuilder(selectedPlaylistId),
+        reloadPlaylistsKeepingEdits(),
       ]);
       const normLabel = result?.loudnorm_applied ? " (Loudness 정규화 완료)" : "";
-      showNotice(`'${item.title}' 음원을 yt-dlp로 내려받았습니다${normLabel}.`);
+      showNotice(`'${item.title}' 음원을 yt-dlp로 내려받았습니다${normLabel}.${placedMessage(result)}`);
     } catch (error) {
       showError(error);
     } finally {
@@ -702,10 +741,10 @@ function createMediaUploadForm(item) {
       await Promise.all([
         loadReviewList(),
         loadMediaLibrary(),
-        loadPlaylistBuilder(selectedPlaylistId),
+        reloadPlaylistsKeepingEdits(),
       ]);
       const normLabel = result?.loudnorm_applied ? " (Loudness 정규화 완료)" : "";
-      showNotice(`'${item.title}' 음원이 등록되었습니다${normLabel}.`);
+      showNotice(`'${item.title}' 음원이 등록되었습니다${normLabel}.${placedMessage(result)}`);
     } catch (error) {
       showError(error);
     } finally {
@@ -724,15 +763,86 @@ async function loadReviewList() {
   }
 }
 
+/* 음원이 준비된 신청곡이 저절로 담길 플레이리스트 */
+
+function renderAutoPlaylist() {
+  if (!autoPlaylist) return;
+  const active = playlists.find((playlist) => playlist.is_active);
+  const options = [
+    ["default", active ? `기본 플레이리스트 (${active.name})` : "기본 플레이리스트 (아직 없음)"],
+    ...playlists.map((playlist) => [playlist.id, playlist.name]),
+    ["off", "담지 않기"],
+  ];
+  elements.autoPlaylist.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+  elements.autoPlaylist.value = autoPlaylist.mode === "playlist" ? autoPlaylist.playlist_id : autoPlaylist.mode;
+}
+
+async function loadAutoPlaylist() {
+  try {
+    autoPlaylist = await request("/api/playlists/auto-add", { silent: true });
+    renderAutoPlaylist();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+elements.autoPlaylist.addEventListener("change", async () => {
+  const { value } = elements.autoPlaylist;
+  const mode = value === "default" || value === "off" ? value : "playlist";
+  elements.autoPlaylist.disabled = true;
+  try {
+    autoPlaylist = await request("/api/playlists/auto-add", {
+      method: "PUT",
+      body: JSON.stringify({ mode, playlist_id: mode === "playlist" ? value : null }),
+    });
+    showNotice(mode === "off"
+      ? "이제 음원을 받아도 플레이리스트에 담지 않아요."
+      : `이제 음원을 받으면 '${autoPlaylist.playlist_name || "기본 플레이리스트"}'에 저절로 담아요.`);
+  } catch (error) {
+    showError(error);
+  } finally {
+    elements.autoPlaylist.disabled = false;
+    renderAutoPlaylist();
+  }
+});
+
+function placedMessage(result) {
+  const parts = [];
+  if (result?.playlist_name) parts.push(`'${result.playlist_name}' 플레이리스트에 담았어요.`);
+  else if (autoPlaylist && autoPlaylist.mode !== "off") parts.push("기본 플레이리스트가 없어서 담지 못했어요.");
+  if (result?.in_request_line) parts.push("신청한 순서대로 먼저 나와요.");
+  return parts.length ? ` ${parts.join(" ")}` : "";
+}
+
+/* 저장하지 않은 편집은 남기고, 저절로 담긴 곡만 뒤에 붙임 */
+async function reloadPlaylistsKeepingEdits() {
+  const playlistId = selectedPlaylistId;
+  const savedIds = currentPlaylist()?.items.map((item) => item.id) || [];
+  const edited = hasUnsavedPlaylistChanges() ? [...editingTrackIds] : null;
+  await loadPlaylistBuilder(playlistId);
+  if (!edited || selectedPlaylistId !== playlistId) return;
+  const added = editingTrackIds.filter((id) => !savedIds.includes(id) && !edited.includes(id));
+  editingTrackIds = [...edited, ...added];
+  renderPlaylistEditor();
+}
+
 async function reviewRequest(requestId, decision, rejectReason = null) {
   try {
-    await request(`/api/requests/${requestId}/review`, {
+    const reviewed = await request(`/api/requests/${requestId}/review`, {
       method: "POST",
       body: JSON.stringify({ decision, reject_reason: rejectReason }),
     });
-    await loadReviewList();
-    await loadMediaLibrary();
-    showNotice(decision === "APPROVE" ? "신청곡을 승인했습니다. 아래에서 yt-dlp로 받거나 파일을 등록할 수 있습니다." : "신청곡을 반려했습니다.");
+    const ready = decision === "APPROVE" && reviewed.media_status === "READY";
+    await Promise.all([
+      loadReviewList(),
+      loadMediaLibrary(),
+      ...(ready ? [reloadPlaylistsKeepingEdits()] : []),
+    ]);
+    if (ready) {
+      showNotice(`신청곡을 승인했습니다. 음원은 이미 있어요.${placedMessage(reviewed)}`);
+    } else {
+      showNotice(decision === "APPROVE" ? "신청곡을 승인했습니다. 아래에서 yt-dlp로 받거나 파일을 등록할 수 있습니다." : "신청곡을 반려했습니다.");
+    }
   } catch (error) {
     showError(error);
   }
@@ -1043,6 +1153,7 @@ function renderPlaylistSelectors(selectedId = null) {
   editingTrackIds = playlist ? playlist.items.map((item) => item.id) : [];
   renderPlaylistEditor();
   renderSchedulePlaylistOptions();
+  renderAutoPlaylist();
 }
 
 function renderSchedulePlaylistOptions() {
@@ -1191,7 +1302,7 @@ elements.playlistSaveButton.addEventListener("click", async () => {
   if (!playlist) return;
   try {
     await savePlaylistItems(playlist);
-    showNotice(`'${playlist.name}' 재생 순서를 저장했습니다.`);
+    showNotice(`'${playlist.name}' 변경 내용을 저장했습니다.`);
   } catch (error) {
     showError(error);
   }
@@ -1231,6 +1342,7 @@ async function startQueue(button, url, { playlist, trackId, shuffle } = {}) {
     }
     const state = await request(params.size ? `${url}?${params}` : url, { method: "POST" });
     queueVersion = null;
+    restartProgressCheck();
     render(state);
     showNotice(`${state.current_track.title} 재생 중`);
   } catch (error) {
@@ -1587,6 +1699,7 @@ document.querySelectorAll("[data-action]").forEach((button) => {
         method: "POST",
         body: JSON.stringify({ action: button.dataset.action }),
       });
+      restartProgressCheck();
       render(state);
     } catch (error) {
       showError(error);
@@ -1671,7 +1784,10 @@ async function refreshPlayer({ silent = false } = {}) {
   try {
     const previous = lastPlayerState;
     const state = await request("/api/player/status", { silent });
-    if (previous === lastPlayerState && !startingQueue && !changingMode) render(state);
+    if (previous === lastPlayerState && !startingQueue && !changingMode) {
+      checkProgress(state);
+      render(state);
+    }
   } catch (error) {
     try {
       const health = await request("/api/player/health", { silent: true });
@@ -1877,6 +1993,7 @@ window.setInterval(() => refreshPlayer({ silent: true }), 5000);
 window.setInterval(() => {
   if (
     lastPlayerState?.playback_state === "playing" &&
+    !progressStalled &&
     lastPlayerState.current_track?.duration_seconds > 0 &&
     lastPlayerState.progress_seconds < lastPlayerState.current_track.duration_seconds
   ) {
@@ -1891,4 +2008,5 @@ loadReviewList();
 loadMediaLibrary();
 loadPendingUsers();
 loadPlaylistBuilder();
+loadAutoPlaylist();
 loadSchedules();
