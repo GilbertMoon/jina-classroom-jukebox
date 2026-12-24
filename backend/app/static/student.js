@@ -16,6 +16,7 @@ const previewCover = document.querySelector("#preview-cover");
 const previewCaption = document.querySelector("#preview-caption");
 const miniPlayer = document.querySelector("#mini-player");
 const skipButton = document.querySelector("#skip-vote");
+const dislikeNowButton = document.querySelector("#dislike-now");
 
 const statusLabels = {
   PENDING: "승인 대기",
@@ -236,13 +237,37 @@ function renderWishList(items) {
 
 /* ---------- 인기 신청곡 (차트) ---------- */
 
-/* 좋아요: 누르면 켜지고 다시 누르면 꺼짐. 내가 신청한 곡은 이미 한 명으로 세어져 있어 눌러 둔 채로 둠 */
-function makeHeart(item) {
+/* 싫어요: 많이 모이면 노래가 빠짐. 몇 명이 눌렀는지는 서버가 관리자에게만 알려 줌 */
+function paintDislike(button, disliked, requestedByMe, count = null) {
+  button.querySelector("span").textContent = count === null ? "싫어요" : `싫어요 ${count}`;
+  button.querySelector(".bi").className = `bi bi-hand-thumbs-down${disliked ? "-fill" : ""}`;
+  button.classList.toggle("is-disliked", disliked);
+  button.setAttribute("aria-pressed", String(disliked));
+  button.disabled = requestedByMe;
+  button.title = requestedByMe
+    ? "내가 신청한 곡이에요"
+    : disliked ? "싫어요 취소" : "싫어요가 많이 모이면 노래가 빠져요";
+}
+
+async function sendDislike(trackId, title, disliked) {
+  const saved = await apiRequest(`/api/requests/tracks/${trackId}/dislike`, {
+    method: disliked ? "PUT" : "DELETE",
+  });
+  if (saved.removed) showMessage(`싫어요가 많이 모여서 '${title}' 노래가 빠졌어요.`, "success");
+  return saved;
+}
+
+/* 좋아요 · 싫어요: 누르면 켜지고 다시 누르면 꺼지고, 하나를 누르면 다른 하나는 꺼짐.
+   내가 신청한 곡은 이미 좋아요 한 명으로 세어져 있어 눌러 둔 채로 둠 */
+function makeReactions(item) {
   const heart = makeButton("btn btn-sm heart-btn", "heart", `${item.like_count}`);
   const icon = heart.querySelector(".bi");
   const count = heart.querySelector("span");
+  const dislike = makeButton("btn btn-sm dislike-btn", "hand-thumbs-down", "싫어요");
 
-  function paint({ like_count: likeCount, liked_by_me: liked }) {
+  function paint({
+    like_count: likeCount, liked_by_me: liked, disliked_by_me: disliked, dislike_count: dislikeCount,
+  }) {
     icon.className = `bi bi-${liked ? "heart-fill" : "heart"}`;
     count.textContent = String(likeCount);
     heart.classList.toggle("is-liked", liked);
@@ -251,32 +276,58 @@ function makeHeart(item) {
       ? "내가 신청한 곡이에요"
       : liked ? "좋아요 취소" : "좋아요";
     heart.setAttribute("aria-label", `${item.title} 좋아요 · ${likeCount}명`);
+    paintDislike(dislike, disliked, item.requested_by_me, dislikeCount);
+    dislike.setAttribute("aria-label", `${item.title} 싫어요`);
   }
 
   paint(item);
   heart.disabled = item.requested_by_me;
   let saving = false;
-  heart.addEventListener("click", async () => {
+
+  // 바로 바뀌어 보이게 하고, 순서는 다음에 새로고침할 때 바꿔서 누른 곡이 갑자기 움직이지 않게 함
+  async function save(liked, disliked, send) {
     if (saving) return;
     saving = true;
-    const before = { like_count: item.like_count, liked_by_me: item.liked_by_me };
-    const liked = !before.liked_by_me;
-    // 바로 바뀌어 보이게 하고, 순서는 다음에 새로고침할 때 바꿔서 누른 곡이 갑자기 움직이지 않게 함
-    paint({ like_count: before.like_count + (liked ? 1 : -1), liked_by_me: liked });
+    const dislikeCount = item.dislike_count === null
+      ? null : item.dislike_count + Number(disliked) - Number(item.disliked_by_me);
+    paint({
+      like_count: item.like_count + Number(liked) - Number(item.liked_by_me),
+      liked_by_me: liked,
+      disliked_by_me: disliked,
+      dislike_count: dislikeCount,
+    });
     try {
-      const saved = await apiRequest(`/api/requests/tracks/${item.track_id}/like`, {
-        method: liked ? "PUT" : "DELETE",
+      const saved = await send();
+      Object.assign(item, {
+        like_count: saved.like_count, liked_by_me: saved.liked_by_me,
+        disliked_by_me: disliked, dislike_count: dislikeCount,
       });
-      Object.assign(item, { like_count: saved.like_count, liked_by_me: saved.liked_by_me });
-      paint(item);
+      if (saved.removed) await loadCommunityRequests();
+      loadNowPlaying();
     } catch (error) {
-      paint(before);
       showMessage(error.message);
     } finally {
+      paint(item);
       saving = false;
     }
+  }
+
+  heart.addEventListener("click", () => {
+    const liked = !item.liked_by_me;
+    save(liked, liked ? false : item.disliked_by_me, () => apiRequest(
+      `/api/requests/tracks/${item.track_id}/like`, { method: liked ? "PUT" : "DELETE" },
+    ));
   });
-  return heart;
+  dislike.addEventListener("click", () => {
+    const disliked = !item.disliked_by_me;
+    save(disliked ? false : item.liked_by_me, disliked,
+      () => sendDislike(item.track_id, item.title, disliked));
+  });
+
+  const reactions = document.createElement("div");
+  reactions.className = "reactions";
+  reactions.append(heart, dislike);
+  return reactions;
 }
 
 function renderCommunityList(items) {
@@ -302,7 +353,7 @@ function renderCommunityList(items) {
       rank,
       makeCover(item.title, youtubeIdFromUrl(item.youtube_url)),
       makeTrackMain(item.title, item.artist_or_channel || "가수·채널 미입력", statusLine),
-      makeHeart(item),
+      makeReactions(item),
     );
     return row;
   }));
@@ -363,6 +414,29 @@ skipButton.addEventListener("click", async () => {
   }
 });
 
+/* 지금 나오는 노래의 싫어요 */
+let nowDislike = null;
+
+function renderNowDislike(dislike, title, counts) {
+  nowDislike = dislike && { ...dislike, title };
+  dislikeNowButton.classList.toggle("d-none", !dislike);
+  if (!dislike) return;
+  const count = counts ? counts[dislike.track_id] || 0 : null;
+  paintDislike(dislikeNowButton, dislike.disliked_by_me, dislike.requested_by_me, count);
+}
+
+dislikeNowButton.addEventListener("click", async () => {
+  dislikeNowButton.disabled = true;
+  try {
+    await sendDislike(nowDislike.track_id, nowDislike.title, !nowDislike.disliked_by_me);
+  } catch (error) {
+    showMessage(error.message);
+  } finally {
+    dislikeNowButton.disabled = false;
+    await Promise.all([loadNowPlaying(), loadCommunityRequests()]);
+  }
+});
+
 const playStateLabels = { playing: "지금 교실에서 재생 중", paused: "잠깐 멈춤" };
 
 async function loadNowPlaying() {
@@ -375,6 +449,7 @@ async function loadNowPlaying() {
     document.body.classList.toggle("is-playing", state.playback_state === "playing");
     if (!active) return;
     renderSkipVote(state.skip_vote, state.playback_state === "playing");
+    renderNowDislike(state.dislike, track.title, state.dislike_counts);
     miniPlayer.querySelector('[data-bind="state"]').textContent = playStateLabels[state.playback_state];
     miniPlayer.querySelector('[data-bind="track-title"]').textContent = track.title;
     miniPlayer.querySelector('[data-bind="track-artist"]').textContent = track.artist || "";

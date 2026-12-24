@@ -45,6 +45,12 @@ class ScheduleRunner:
         if self.current_schedule_id is not None and self.current_playlist_id == playlist_id:
             self.current_track_ids = (*self.current_track_ids, track_id)
 
+    def accept_removed_track(self, track_id: UUID) -> None:
+        """Keep the slot playing when a song is taken out of its playlist."""
+        self.current_track_ids = tuple(
+            current for current in self.current_track_ids if current != track_id
+        )
+
     def _in_fade_window(self, schedule: Schedule, now: datetime) -> bool:
         local_now = now.astimezone(ZoneInfo(schedule.timezone))
         end = datetime.combine(local_now.date(), schedule.end_time, local_now.tzinfo)

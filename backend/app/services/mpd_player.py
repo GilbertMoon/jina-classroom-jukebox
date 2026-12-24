@@ -178,6 +178,18 @@ class MpdPlayer:
         with self._state_lock:
             self._loaded_tracks_by_uri.update(uri_tracks)
 
+    def remove(self, position: int) -> None:
+        """MPD moves on by itself when the playing song goes, except while repeating one."""
+        with self._client() as client:
+            repeats_one = client.status().get("single") == "1"
+            client.command_list_ok_begin()
+            if repeats_one:
+                client.single(0)
+            client.delete(position)
+            if repeats_one:
+                client.single(1)
+            client.command_list_end()
+
     def previous(self) -> dict[str, Any]:
         self._run_command("previous")
         return self.status()

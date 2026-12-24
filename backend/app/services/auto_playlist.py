@@ -8,8 +8,15 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
-from backend.app.models import ControlAuditLog, Playlist, PlaylistItem, SystemSetting, Track
-from backend.app.models.entities import MediaStatus
+from backend.app.models import (
+    ControlAuditLog,
+    Playlist,
+    PlaylistItem,
+    SongRequest,
+    SystemSetting,
+    Track,
+)
+from backend.app.models.entities import MediaStatus, RequestStatus
 from backend.app.services.emergency import playback_lock
 from backend.app.services.request_line import join_request_line
 from backend.app.services.scheduler import schedule_runner
@@ -96,6 +103,19 @@ def place_ready_track(db: Session, track_id: UUID, admin_id: UUID) -> PlacedTrac
         choice = read_auto_playlist(db)
         track = db.get(Track, track_id)
         if track is None or track.media_status != MediaStatus.READY:
+            return PlacedTrack()
+        still_wanted = db.scalar(
+            select(SongRequest.id)
+            .where(
+                SongRequest.track_id == track_id,
+                SongRequest.status == RequestStatus.APPROVED,
+            )
+            .limit(1)
+        )
+        if still_wanted is None:
+            # Dislikes removed the request while its audio was being fetched.
+            track.media_status = MediaStatus.BLOCKED
+            db.commit()
             return PlacedTrack()
         name = (
             _append_to_playlist(db, choice.playlist.id, track_id, admin_id)

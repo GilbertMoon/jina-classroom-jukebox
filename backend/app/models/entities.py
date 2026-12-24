@@ -173,6 +173,22 @@ class TrackLike(Base):
     )
 
 
+class TrackDislike(Base):
+    """A dislike on a track. Students never see how many there are."""
+
+    __tablename__ = "track_dislikes"
+    __table_args__ = (
+        UniqueConstraint("user_id", "track_id", name="uq_track_dislikes_user_track"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    track_id: Mapped[UUID] = mapped_column(ForeignKey("tracks.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
 class Playlist(Base):
     __tablename__ = "playlists"
 
