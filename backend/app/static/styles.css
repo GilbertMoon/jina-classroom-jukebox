@@ -2040,7 +2040,7 @@ section[id] { scroll-margin-top: 1rem; }
 .dislike-btn .bi { font-size: 1.05rem; line-height: 1; }
 .dislike-btn.is-disliked { --bs-btn-color: #ffb27a; --bs-btn-hover-color: #ffb27a; }
 
-/* 관리자에게만 보이는 싫어요 개수 */
+/* 관리자에게만 보이는 아쉬워요 개수 */
 .dislike-count { color: #ffb27a; font-weight: 700; white-space: nowrap; }
 
 /* 지금 재생 목록의 삭제 버튼 */
@@ -2326,7 +2326,8 @@ section[id] { scroll-margin-top: 1rem; }
   .mini-player { gap: 0.5rem; padding-right: 0.6rem; }
   .mini-label { letter-spacing: 0; white-space: nowrap; }
   .mini-label .eq { display: none; }
-  /* 좋아요도 싫어요처럼 아이콘 아래에 숫자를 두어 제목 자리를 넓힘 */
+  .mini-label [data-bind="state"] { overflow: hidden; text-overflow: ellipsis; }
+  /* 좋아요도 아쉬워요처럼 아이콘 아래에 숫자를 두어 제목 자리를 넓힘 */
   .reactions { gap: 0; }
   #community-list .track-row { gap: 0.5rem; padding-inline: 0.2rem; }
   .heart-btn {

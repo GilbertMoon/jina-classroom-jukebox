@@ -83,7 +83,7 @@ class TrackLikeResponse(BaseModel):
 
 
 class TrackDislikeResponse(TrackLikeResponse):
-    """싫어요 개수는 학생에게 보이지 않도록 응답에도 넣지 않음."""
+    """아쉬워요 개수는 학생에게 보이지 않도록 응답에도 넣지 않음."""
 
     disliked_by_me: bool
     removed: bool = False
@@ -370,7 +370,7 @@ async def unlike_track(track_id: UUID, user: UserWithCsrf, db: DatabaseSession):
 
 @router.put("/tracks/{track_id}/dislike", response_model=TrackDislikeResponse)
 def dislike_track(track_id: UUID, user: UserWithCsrf, db: DatabaseSession):
-    """싫어요를 남기고, 충분히 모였으면 노래를 모든 목록에서 뺌."""
+    """아쉬워요를 남기고, 충분히 모였으면 노래를 모든 목록에서 뺌."""
     user_id = user.id
     with playback_lock:
         track = db.get(Track, track_id, populate_existing=True)
@@ -388,7 +388,7 @@ def dislike_track(track_id: UUID, user: UserWithCsrf, db: DatabaseSession):
         if user_id in requesters:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="내가 신청한 곡에는 싫어요를 누를 수 없습니다.",
+                detail="내가 신청한 곡에는 아쉬워요를 누를 수 없습니다.",
             )
         _clear_reaction(db, TrackLike, track_id, user_id)
         _clear_reaction(db, TrackDislike, track_id, user_id)

@@ -295,12 +295,12 @@ function renderQueue(state) {
   }
 }
 
-/* 싫어요 개수는 관리자에게만 옴. 재생 버튼을 누른 응답에는 없어서 마지막 값을 기억해 둠 */
+/* 아쉬워요 개수는 관리자에게만 옴. 재생 버튼을 누른 응답에는 없어서 마지막 값을 기억해 둠 */
 let dislikeCounts = {};
 
 function makeDislikeCount(count) {
   const label = makeText("span", "dislike-count", "");
-  label.append(makeIcon("hand-thumbs-down-fill", "me-1"), `싫어요 ${count}`);
+  label.append(makeIcon("heartbreak-fill", "me-1"), `아쉬워요 ${count}`);
   return label;
 }
 
@@ -1866,7 +1866,7 @@ const historyLabels = {
   "player.sound_reconnected": "소리가 멈춰서 스피커를 다시 연결했어요",
   "player.vote_skip": "학생 스킵 투표로 다음 곡 재생",
   "player.song_deleted": "관리자가 노래를 삭제했어요",
-  "player.song_disliked": "싫어요가 많이 모여서 노래를 삭제했어요",
+  "player.song_disliked": "아쉬워요가 많이 모여서 노래를 삭제했어요",
 };
 const operationsCard = document.querySelector("#operations-card");
 const emergencyStop = document.querySelector("#emergency-stop");

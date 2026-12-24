@@ -1,4 +1,4 @@
-"""노래 삭제: 관리자가 지웠거나 싫어요가 모인 노래를 더는 틀지 않음."""
+"""노래 삭제: 관리자가 지웠거나 아쉬워요가 모인 노래를 더는 틀지 않음."""
 
 import logging
 from uuid import UUID
@@ -102,6 +102,6 @@ def remove_if_disliked(db: Session, track_id: UUID) -> bool:
         db,
         track_id,
         action="player.song_disliked",
-        reason="싫어요가 많이 모여서 목록에서 빠졌어요.",
+        reason="아쉬워요가 많이 모여서 목록에서 빠졌어요.",
     )
     return True

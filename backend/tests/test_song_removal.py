@@ -1,4 +1,4 @@
-"""지금 재생에서 노래 삭제 · 싫어요가 모이면 삭제 · 되살리기."""
+"""지금 재생에서 노래 삭제 · 아쉬워요가 모이면 삭제 · 되살리기."""
 
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -146,7 +146,7 @@ def test_song_without_a_library_entry_only_leaves_the_queue() -> None:
     assert queue_titles() == ["Campus Loop", "After Class"]
 
 
-# ---------- 싫어요 ----------
+# ---------- 아쉬워요 ----------
 
 
 def test_eighth_dislike_removes_the_song_and_approval_brings_it_back() -> None:
@@ -207,7 +207,7 @@ def test_eighth_dislike_removes_the_song_and_approval_brings_it_back() -> None:
     assert left == (["B"], ["B"], "B")
     assert shown == []
     assert (mine["status"], mine["reject_reason"]) == (
-        "REJECTED", "싫어요가 많이 모여서 목록에서 빠졌어요."
+        "REJECTED", "아쉬워요가 많이 모여서 목록에서 빠졌어요."
     )
     assert history[0]["action"] == "player.song_disliked"
     assert blocked == MediaStatus.BLOCKED

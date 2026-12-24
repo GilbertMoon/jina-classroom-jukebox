@@ -237,33 +237,33 @@ function renderWishList(items) {
 
 /* ---------- 인기 신청곡 (차트) ---------- */
 
-/* 싫어요: 많이 모이면 노래가 빠짐. 몇 명이 눌렀는지는 서버가 관리자에게만 알려 줌 */
+/* 아쉬워요: 많이 모이면 노래가 빠짐. 몇 명이 눌렀는지는 서버가 관리자에게만 알려 줌 */
 function paintDislike(button, disliked, requestedByMe, count = null) {
-  button.querySelector("span").textContent = count === null ? "싫어요" : `싫어요 ${count}`;
-  button.querySelector(".bi").className = `bi bi-hand-thumbs-down${disliked ? "-fill" : ""}`;
+  button.querySelector("span").textContent = count === null ? "아쉬워요" : `아쉬워요 ${count}`;
+  button.querySelector(".bi").className = `bi bi-heartbreak${disliked ? "-fill" : ""}`;
   button.classList.toggle("is-disliked", disliked);
   button.setAttribute("aria-pressed", String(disliked));
   button.disabled = requestedByMe;
   button.title = requestedByMe
     ? "내가 신청한 곡이에요"
-    : disliked ? "싫어요 취소" : "싫어요가 많이 모이면 노래가 빠져요";
+    : disliked ? "아쉬워요 취소" : "아쉬워요가 많이 모이면 노래가 빠져요";
 }
 
 async function sendDislike(trackId, title, disliked) {
   const saved = await apiRequest(`/api/requests/tracks/${trackId}/dislike`, {
     method: disliked ? "PUT" : "DELETE",
   });
-  if (saved.removed) showMessage(`싫어요가 많이 모여서 '${title}' 노래가 빠졌어요.`, "success");
+  if (saved.removed) showMessage(`아쉬워요가 많이 모여서 '${title}' 노래가 빠졌어요.`, "success");
   return saved;
 }
 
-/* 좋아요 · 싫어요: 누르면 켜지고 다시 누르면 꺼지고, 하나를 누르면 다른 하나는 꺼짐.
+/* 좋아요 · 아쉬워요: 누르면 켜지고 다시 누르면 꺼지고, 하나를 누르면 다른 하나는 꺼짐.
    내가 신청한 곡은 이미 좋아요 한 명으로 세어져 있어 눌러 둔 채로 둠 */
 function makeReactions(item) {
   const heart = makeButton("btn btn-sm heart-btn", "heart", `${item.like_count}`);
   const icon = heart.querySelector(".bi");
   const count = heart.querySelector("span");
-  const dislike = makeButton("btn btn-sm dislike-btn", "hand-thumbs-down", "싫어요");
+  const dislike = makeButton("btn btn-sm dislike-btn", "heartbreak", "아쉬워요");
 
   function paint({
     like_count: likeCount, liked_by_me: liked, disliked_by_me: disliked, dislike_count: dislikeCount,
@@ -277,7 +277,7 @@ function makeReactions(item) {
       : liked ? "좋아요 취소" : "좋아요";
     heart.setAttribute("aria-label", `${item.title} 좋아요 · ${likeCount}명`);
     paintDislike(dislike, disliked, item.requested_by_me, dislikeCount);
-    dislike.setAttribute("aria-label", `${item.title} 싫어요`);
+    dislike.setAttribute("aria-label", `${item.title} 아쉬워요`);
   }
 
   paint(item);
@@ -414,7 +414,7 @@ skipButton.addEventListener("click", async () => {
   }
 });
 
-/* 지금 나오는 노래의 싫어요 */
+/* 지금 나오는 노래의 아쉬워요 */
 let nowDislike = null;
 
 function renderNowDislike(dislike, title, counts) {
