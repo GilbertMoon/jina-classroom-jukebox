@@ -67,7 +67,7 @@ ALSA 사운드카드(우분투 서버) 순서이고, 장치가 없으면 소리 
 - 본인의 신청곡과 처리 상태만 조회
 - 관리자의 전체 신청곡 조회와 승인·반려
 - 반려 사유, 검토 관리자와 검토 시각 기록
-- 승인된 곡의 음원 확보 대기 상태 전환과 감사 로그
+- 신청곡을 승인하면 yt-dlp로 음원까지 바로 받고, 받지 못한 곡만 이유와 함께 `음원 등록 대기`에 남기기 (`YTDLP_ENABLED=true`일 때)
 - 승인된 곡의 MP3·OGG·FLAC 수동 업로드
 - 파일 크기·내부 오디오 구조·재생 시간·SHA-256 중복 검사
 - 이용 권한 확인 근거와 파일 메타데이터 저장
@@ -168,7 +168,7 @@ python -m pip install -r requirements-dev.txt
 pytest
 ```
 
-`161 passed`가 표시되면 서버, API 문서, 로그인, 신청·음원·플레이리스트·스케줄과 Fake/MPD 재생 API가 정상이라는 뜻입니다.
+`169 passed`가 표시되면 서버, API 문서, 로그인, 신청·음원·플레이리스트·스케줄과 Fake/MPD 재생 API가 정상이라는 뜻입니다.
 
 ### 4. 개발 서버 실행하기
 
@@ -296,7 +296,7 @@ python -m scripts.seed_demo
 3. 관리자가 승인 또는 반려를 선택합니다.
 4. 반려할 때는 사유를 반드시 입력합니다.
 5. `POST /api/requests/{id}/review`가 관리자 권한과 CSRF 토큰을 검사합니다.
-6. 승인하면 신청은 `APPROVED`, 곡은 `PENDING_ACQUISITION`으로 바뀝니다.
+6. 승인하면 신청은 `APPROVED`로 바뀌고 음원을 바로 받기 시작합니다. 받는 동안 곡은 `PROCESSING`, 다 받으면 `READY`입니다. 받지 못했거나 `YTDLP_ENABLED=false`이면 `PENDING_ACQUISITION`으로 남습니다.
 7. 반려하면 신청은 `REJECTED`가 되고 학생 화면에 반려 사유가 표시됩니다.
 8. 처리한 관리자, 처리 시각과 감사 로그를 함께 저장합니다.
 
@@ -304,7 +304,7 @@ python -m scripts.seed_demo
 
 ## STEP 07이 동작하는 순서
 
-1. 관리자가 신청곡을 승인하면 곡은 `PENDING_ACQUISITION` 상태가 됩니다.
+1. 승인할 때 음원을 받지 못한 곡은 `PENDING_ACQUISITION` 상태로 `음원 등록 대기`에 남습니다. 곡 카드에 이유가 보이고, 다시 받거나 아래처럼 파일로 등록할 수 있습니다.
 2. 관리자 승인함에서 MP3, OGG 또는 FLAC 파일을 선택합니다.
 3. 파일을 저장하고 재생할 권리가 있다는 확인과 근거를 입력합니다.
 4. `POST /api/media/upload`가 관리자 권한과 CSRF 토큰을 확인합니다.

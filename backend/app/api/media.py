@@ -1,4 +1,6 @@
+import asyncio
 import hashlib
+import logging
 import os
 from pathlib import Path
 import tempfile
@@ -42,7 +44,11 @@ router = APIRouter(prefix="/api/media", tags=["media"])
 ALLOWED_EXTENSIONS = {".mp3", ".ogg", ".flac"}
 CHUNK_SIZE = 1024 * 1024
 DUPLICATE_MEDIA_DETAIL = "같은 음원 파일이 다른 곡에 이미 등록되어 있습니다."
+UNKNOWN_DOWNLOAD_ERROR = "알 수 없는 문제로 음원을 받지 못했어요."
 media_commit_lock = Lock()
+# 여러 곡을 연달아 승인해도 서버가 느려지지 않게 두 곡씩만 받음
+approval_downloads = asyncio.Semaphore(2)
+logger = logging.getLogger(__name__)
 
 
 class MediaUploadResponse(BaseModel):
@@ -283,6 +289,7 @@ def _finalize_and_commit_media(
             track.media_size_bytes = final_size_bytes
             track.duration_seconds = duration_seconds
             track.media_status = MediaStatus.READY
+            track.media_error = None
 
             audit_payload: dict[str, object] = {
                 "track_id": str(track.id),
@@ -648,6 +655,86 @@ async def place_requested_track(
     return result
 
 
+def claim_for_download(db: DatabaseSession, track_id: UUID) -> bool:
+    """Mark a track as downloading. Only one caller can win until it finishes."""
+    claimed = db.execute(
+        update(Track)
+        .where(
+            Track.id == track_id,
+            Track.media_status.not_in([MediaStatus.PROCESSING, MediaStatus.READY]),
+            Track.media_path.is_(None),
+            Track.source_url.is_not(None),
+        )
+        .values(media_status=MediaStatus.PROCESSING, media_error=None)
+    )
+    db.commit()
+    return claimed.rowcount == 1
+
+
+def release_failed_download(db: DatabaseSession, track_id: UUID, error: Exception) -> None:
+    """Put a track back among the songs waiting for audio, with the reason."""
+    db.rollback()
+    track = db.get(Track, track_id, with_for_update=True, populate_existing=True)
+    if track is None or track.media_status != MediaStatus.PROCESSING:
+        db.rollback()
+        return
+    still_wanted = db.scalar(
+        select(SongRequest.id)
+        .where(
+            SongRequest.track_id == track_id,
+            SongRequest.status == RequestStatus.APPROVED,
+        )
+        .limit(1)
+    )
+    if still_wanted is None:
+        # The song was removed while its audio was being fetched.
+        track.media_status = MediaStatus.NOT_AVAILABLE
+    else:
+        track.media_status = MediaStatus.PENDING_ACQUISITION
+        reason = error.detail if isinstance(error, HTTPException) else UNKNOWN_DOWNLOAD_ERROR
+        track.media_error = str(reason)[:500]
+    db.commit()
+
+
+async def download_requested_track(
+    db: DatabaseSession,
+    track_id: UUID,
+    user: AdminUserWithCsrf,
+    *,
+    rights_note: str | None = None,
+    apply_loudnorm: bool = True,
+) -> MediaUploadResponse:
+    """Download the audio of a claimed request and place it in the playlist and the line."""
+    try:
+        track = db.get(Track, track_id, populate_existing=True)
+        result = await acquire_track_via_ytdlp(
+            track=track,
+            youtube_url=track.source_url,
+            rights_note=rights_note,
+            apply_loudnorm=apply_loudnorm,
+            user=user,
+            db=db,
+            audit_action="media.ytdlp_download",
+        )
+    except Exception as exc:
+        release_failed_download(db, track_id, exc)
+        raise
+    return await place_requested_track(result, db, user.id)
+
+
+async def download_after_approval(
+    db: DatabaseSession, track_id: UUID, user: AdminUserWithCsrf
+) -> None:
+    """Run after the approval was answered, so a failure is only kept on the track."""
+    async with approval_downloads:
+        try:
+            await download_requested_track(db, track_id, user)
+        except HTTPException as exc:
+            logger.warning("No audio for approved track %s: %s", track_id, exc.detail)
+        except Exception:
+            logger.exception("Downloading approved track %s failed", track_id)
+
+
 @router.post("/upload", response_model=MediaUploadResponse)
 async def upload_authorized_media(
     track_id: Annotated[UUID, Form()],
@@ -790,46 +877,19 @@ async def download_approved_track_via_ytdlp(
             detail="이 곡에는 YouTube 주소가 등록되어 있지 않습니다.",
         )
 
-    previous_status = track.media_status
-    source_url = track.source_url
     track_id = track.id
-    claimed = db.execute(
-        update(Track)
-        .where(
-            Track.id == track_id,
-            Track.media_status == previous_status,
-            Track.media_status != MediaStatus.PROCESSING,
-            Track.media_status != MediaStatus.READY,
-            Track.media_path.is_(None),
-        )
-        .values(media_status=MediaStatus.PROCESSING)
-    )
-    db.commit()
-    if claimed.rowcount != 1:
+    if not claim_for_download(db, track_id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="이미 음원을 다운로드·처리 중이거나 등록된 곡입니다.",
         )
-    db.refresh(track)
-
-    try:
-        result = await acquire_track_via_ytdlp(
-            track=track,
-            youtube_url=source_url,
-            rights_note=cleaned_rights_note,
-            apply_loudnorm=payload.apply_loudnorm,
-            user=user,
-            db=db,
-            audit_action="media.ytdlp_download",
-        )
-    except Exception:
-        db.rollback()
-        refreshed = db.get(Track, track_id)
-        if refreshed is not None and refreshed.media_status == MediaStatus.PROCESSING:
-            refreshed.media_status = previous_status
-            db.commit()
-        raise
-    return await place_requested_track(result, db, user.id)
+    return await download_requested_track(
+        db,
+        track_id,
+        user,
+        rights_note=cleaned_rights_note,
+        apply_loudnorm=payload.apply_loudnorm,
+    )
 
 
 @router.post("/direct-ytdlp", response_model=MediaUploadResponse)
@@ -931,7 +991,11 @@ async def direct_download_via_ytdlp(
         db.rollback()
         refreshed = db.get(Track, track_id)
         if refreshed is not None and refreshed.media_status == MediaStatus.PROCESSING:
-            if created_new:
+            requested = db.scalar(
+                select(SongRequest.id).where(SongRequest.track_id == track_id).limit(1)
+            )
+            # 받는 동안 누가 신청한 곡은 지우지 않고 음원 등록 대기에 남김
+            if created_new and requested is None:
                 db.delete(refreshed)
             else:
                 refreshed.media_status = previous_status

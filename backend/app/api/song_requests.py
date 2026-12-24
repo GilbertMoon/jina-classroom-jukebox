@@ -2,13 +2,14 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 
+from backend.app.api.media import claim_for_download, download_after_approval
 from backend.app.api.player import run_player_command
 from backend.app.auth_dependencies import (
     AdminUser,
@@ -17,6 +18,7 @@ from backend.app.auth_dependencies import (
     DatabaseSession,
     UserWithCsrf,
 )
+from backend.app.config import is_ytdlp_enabled
 from backend.app.models import ControlAuditLog, SongRequest, Track, TrackDislike, TrackLike
 from backend.app.models.entities import MediaStatus, RequestStatus, UserRole, utc_now
 from backend.app.services.auto_playlist import PlacedTrack, place_ready_track
@@ -103,6 +105,7 @@ class WithdrawnRequestResponse(BaseModel):
 class AdminSongRequestResponse(SongRequestResponse):
     track_id: UUID
     media_original_filename: str | None
+    media_error: str | None
     requester_name: str
     requester_email: str
     request_count: int
@@ -169,6 +172,7 @@ def admin_response_from_model(
         **basic.model_dump(),
         track_id=song_request.track.id,
         media_original_filename=song_request.track.media_original_filename,
+        media_error=song_request.track.media_error,
         requester_name=song_request.requester.name,
         requester_email=song_request.requester.email,
         request_count=len(group),
@@ -560,6 +564,7 @@ async def review_song_request(
     payload: ReviewSongRequest,
     user: AdminUserWithCsrf,
     db: DatabaseSession,
+    background_tasks: BackgroundTasks,
 ):
     song_request = db.scalar(
         select(SongRequest)
@@ -600,16 +605,20 @@ async def review_song_request(
         )
 
     reviewed_at = utc_now()
+    track = db.get(
+        Track, song_request.track_id, with_for_update=True, populate_existing=True
+    )
     for pending_request in pending_requests:
         if payload.decision == ReviewDecision.APPROVE:
             pending_request.status = RequestStatus.APPROVED
             pending_request.reject_reason = None
             # 예전에 음원을 받아 둔 곡을 다시 신청한 경우에는 그대로 틀 수 있음
-            track = pending_request.track
-            if track.media_status != MediaStatus.READY:
+            # 이미 받고 있는 곡은 그대로 두어 두 번 받지 않게 함
+            if track.media_status not in (MediaStatus.READY, MediaStatus.PROCESSING):
                 track.media_status = (
                     MediaStatus.READY if track.media_path else MediaStatus.PENDING_ACQUISITION
                 )
+                track.media_error = None
         else:
             pending_request.status = RequestStatus.REJECTED
             pending_request.reject_reason = reject_reason
@@ -641,4 +650,13 @@ async def review_song_request(
         placed: PlacedTrack = await run_in_threadpool(place_ready_track, db, track_id, user.id)
         response.playlist_name = placed.playlist_name
         response.in_request_line = placed.in_request_line
+    elif (
+        response.status == RequestStatus.APPROVED
+        and is_ytdlp_enabled()
+        and claim_for_download(db, track_id)
+    ):
+        # 승인은 이미 저장됐으므로 여기서 문제가 생겨도 곡은 음원 등록 대기에 남음
+        response.media_status = MediaStatus.PROCESSING
+        response.media_error = None
+        background_tasks.add_task(download_after_approval, db, track_id, user)
     return response

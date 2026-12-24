@@ -303,13 +303,14 @@
               <div>
                 <p class="eyebrow mb-0">SONG REQUESTS</p>
                 <h2 id="review-heading">신청곡 승인</h2>
-                <p class="page-desc">승인한 곡은 yt-dlp 다운로드나 로컬 음원 등록으로 바로 재생 준비할 수 있어요.</p>
+                <p class="page-desc">승인하면 음원까지 바로 받아요. 받지 못한 곡만 ‘음원 등록 대기’에 남아서 다시 받거나 파일로 등록할 수 있어요.</p>
               </div>
               <button id="review-refresh-button" class="btn btn-sm btn-ghost" type="button"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i><span>새로고침</span></button>
             </div>
             <div id="review-filters" class="filter-pills mb-3" role="tablist" aria-label="신청곡 상태 필터">
               <button class="btn btn-sm is-active" type="button" data-review-filter="all">전체</button>
               <button class="btn btn-sm" type="button" data-review-filter="pending">승인 대기</button>
+              <button class="btn btn-sm" type="button" data-review-filter="downloading">음원 받는 중</button>
               <button class="btn btn-sm" type="button" data-review-filter="needs_media">음원 등록 대기</button>
               <button class="btn btn-sm" type="button" data-review-filter="done">완료·반려</button>
             </div>
@@ -387,6 +388,6 @@
     </footer>
 
     <script src="{{ url_for('static', path='/ui.js') }}?v=20261221-song" defer></script>
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261224-16" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261224-17" defer></script>
   </body>
 </html>

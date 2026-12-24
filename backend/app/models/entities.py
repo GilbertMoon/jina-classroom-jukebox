@@ -107,6 +107,8 @@ class Track(Base):
     media_original_filename: Mapped[str | None] = mapped_column(String(255))
     media_content_type: Mapped[str | None] = mapped_column(String(100))
     media_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    # 마지막으로 음원을 받지 못한 이유. 관리자에게만 보임
+    media_error: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )
