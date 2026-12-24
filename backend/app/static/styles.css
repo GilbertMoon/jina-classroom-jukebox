@@ -1618,20 +1618,38 @@ section[id] { scroll-margin-top: 1rem; }
 
 .auth-art p { color: rgba(255, 255, 255, 0.72); font-size: 1.05rem; max-width: 26rem; }
 
+/* 로고와 글 사이에 남는 자리만 차지하고, 자리가 좁으면 네모가 함께 작아짐 (글을 가리지 않게) */
 .cover-wall {
+  align-content: center;
+  container-type: size;
   display: grid;
-  gap: 1rem;
-  grid-template-columns: repeat(4, 7.5rem);
-  margin: 2rem 0;
-  transform: rotate(-8deg) translateX(1rem);
+  flex: 1 1 0;
+  margin: clamp(0.75rem, 3vh, 2rem) 0;
+  min-height: 0;
+}
+
+/* 기울이고 엇갈린 뒤의 전체 크기는 네모 하나의 약 3.1배(세로) · 4.7배(가로) */
+.cover-wall-grid {
+  --wall-size: min(7.5rem, 32cqh, 21cqw);
+  display: grid;
+  gap: calc(var(--wall-size) * 0.133);
+  grid-template-columns: repeat(4, var(--wall-size));
+  margin-left: calc(var(--wall-size) * 0.15);
+  transform: rotate(-8deg);
+  width: max-content;
 }
 
 .cover-wall .cover {
-  --size: 7.5rem;
-  border-radius: 1rem;
+  --size: var(--wall-size);
+  border-radius: calc(var(--size) * 0.133);
+  transform: translateY(calc(var(--size) / -6));
 }
 
-.cover-wall .cover:nth-child(even) { transform: translateY(2.5rem); }
+.cover-wall .cover:nth-child(even) { transform: translateY(calc(var(--size) / 6)); }
+
+@container (max-height: 9rem) {
+  .cover-wall-grid { display: none; }
+}
 
 .auth-panel {
   align-items: center;
