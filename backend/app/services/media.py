@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import importlib.util
 import json
+import logging
 import math
 from pathlib import Path
 import re
@@ -22,6 +23,9 @@ from sqlalchemy.orm import Session
 from backend.app.config import get_loudnorm_targets
 from backend.app.models.entities import MediaStatus, Track
 from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
+
+
+logger = logging.getLogger(__name__)
 
 
 class MediaValidationError(ValueError):
@@ -70,7 +74,10 @@ def recover_stale_processing_tracks(db: Session) -> int:
             Track.media_status == MediaStatus.PROCESSING,
             Track.media_path.is_(None),
         )
-        .values(media_status=MediaStatus.PENDING_ACQUISITION)
+        .values(
+            media_status=MediaStatus.PENDING_ACQUISITION,
+            media_error="서버가 다시 시작되면서 음원 받기가 멈췄어요. 다시 받아 주세요.",
+        )
     )
     db.commit()
     return result.rowcount or 0
@@ -302,6 +309,30 @@ class AudioLoudnessNormalizer:
         return result
 
 
+# yt-dlp 는 영어로만 알려 주므로, 자주 나오는 실패는 관리자가 바로 알아볼 말로 바꿈
+YTDLP_FAILURES = (
+    (("private video", "video is private"), "비공개 영상이라 받을 수 없어요."),
+    (("confirm your age", "age-restricted"), "나이 확인이 필요한 영상이라 받을 수 없어요."),
+    (("not a bot", "http error 429"), "YouTube가 음원 받기를 잠시 막았어요. 조금 뒤에 다시 받아 주세요."),
+    (("in your country",), "우리나라에서는 볼 수 없는 영상이에요."),
+    (("live event will begin", "premieres in"), "아직 시작하지 않은 영상이에요."),
+    (("video unavailable", "has been removed"), "삭제되었거나 볼 수 없는 영상이에요."),
+    (("http error 403",), "YouTube가 음원 받기를 거절했어요. 조금 뒤에 다시 받아 주세요."),
+    (
+        ("name resolution", "failed to resolve", "timed out", "connection re", "network is unreachable"),
+        "YouTube에 연결하지 못했어요. 서버의 인터넷 연결을 확인해 주세요.",
+    ),
+)
+
+
+def explain_ytdlp_failure(reason: str) -> str:
+    lowered = reason.lower()
+    for clues, explanation in YTDLP_FAILURES:
+        if any(clue in lowered for clue in clues):
+            return explanation
+    return f"yt-dlp 다운로드에 실패했습니다: {reason}"
+
+
 class YtDlpAcquisitionProvider:
     """Download an approved YouTube audio track via yt-dlp and normalize loudness."""
 
@@ -372,7 +403,8 @@ class YtDlpAcquisitionProvider:
                 if line.strip()
             ]
             reason = lines[-1] if lines else f"exit {result.returncode}"
-            raise MediaProcessingError(f"yt-dlp 다운로드에 실패했습니다: {reason}")
+            logger.warning("yt-dlp failed for %s: %s", video_id, reason)
+            raise MediaProcessingError(explain_ytdlp_failure(reason))
 
         candidates = sorted(
             path
