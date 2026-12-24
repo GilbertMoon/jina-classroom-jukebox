@@ -532,6 +532,9 @@ function renderReviewList(items = reviewItems) {
       : `${item.requester_name} · ${item.requester_email}`;
     const requesters = makeText("p", "item-meta mb-0 mt-1", "");
     requesters.append(makeIcon("people-fill", "me-1"), requesterText);
+    if (item.like_count) {
+      requesters.append(" · ", makeIcon("heart-fill", "text-danger me-1"), `좋아요 ${item.like_count}`);
+    }
 
     const row = makeRow();
     row.append(

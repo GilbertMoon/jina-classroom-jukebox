@@ -232,6 +232,49 @@ function renderWishList(items) {
 
 /* ---------- 인기 신청곡 (차트) ---------- */
 
+/* 좋아요: 누르면 켜지고 다시 누르면 꺼짐. 내가 신청한 곡은 이미 한 명으로 세어져 있어 눌러 둔 채로 둠 */
+function makeHeart(item) {
+  const heart = makeButton("btn btn-sm heart-btn", "heart", `${item.like_count}`);
+  const icon = heart.querySelector(".bi");
+  const count = heart.querySelector("span");
+
+  function paint({ like_count: likeCount, liked_by_me: liked }) {
+    icon.className = `bi bi-${liked ? "heart-fill" : "heart"}`;
+    count.textContent = String(likeCount);
+    heart.classList.toggle("is-liked", liked);
+    heart.setAttribute("aria-pressed", String(liked));
+    heart.title = item.requested_by_me
+      ? "내가 신청한 곡이에요"
+      : liked ? "좋아요 취소" : "좋아요";
+    heart.setAttribute("aria-label", `${item.title} 좋아요 · ${likeCount}명`);
+  }
+
+  paint(item);
+  heart.disabled = item.requested_by_me;
+  let saving = false;
+  heart.addEventListener("click", async () => {
+    if (saving) return;
+    saving = true;
+    const before = { like_count: item.like_count, liked_by_me: item.liked_by_me };
+    const liked = !before.liked_by_me;
+    // 바로 바뀌어 보이게 하고, 순서는 다음에 새로고침할 때 바꿔서 누른 곡이 갑자기 움직이지 않게 함
+    paint({ like_count: before.like_count + (liked ? 1 : -1), liked_by_me: liked });
+    try {
+      const saved = await apiRequest(`/api/requests/tracks/${item.track_id}/like`, {
+        method: liked ? "PUT" : "DELETE",
+      });
+      Object.assign(item, { like_count: saved.like_count, liked_by_me: saved.liked_by_me });
+      paint(item);
+    } catch (error) {
+      paint(before);
+      showMessage(error.message);
+    } finally {
+      saving = false;
+    }
+  });
+  return heart;
+}
+
 function renderCommunityList(items) {
   if (!items.length) {
     communityList.replaceChildren(makeEmpty("fire", "아직 신청곡이 없어요. 첫 번째로 신청해 보세요!"));
@@ -239,7 +282,7 @@ function renderCommunityList(items) {
   }
   const ranked = items
     .map((item, index) => ({ item, index }))
-    .sort((a, b) => b.item.request_count - a.item.request_count || a.index - b.index)
+    .sort((a, b) => b.item.like_count - a.item.like_count || a.index - b.index)
     .map(({ item }) => item);
 
   communityList.replaceChildren(...ranked.map((item, index) => {
@@ -251,34 +294,11 @@ function renderCommunityList(items) {
     statusLine.className = "mt-1";
     statusLine.append(makeText("span", `request-status-${item.status.toLowerCase()}`, statusLabels[item.status] || item.status));
 
-    const canJoin = !item.requested_by_me && item.status === "PENDING";
-    const heart = makeButton(
-      `btn btn-sm heart-btn${canJoin || item.requested_by_me ? "" : " is-closed"}`,
-      item.requested_by_me ? "heart-fill" : "heart",
-      `${item.request_count}`,
-      item.requested_by_me
-        ? "이미 함께 신청했어요"
-        : canJoin ? "나도 듣고 싶어요 (함께 신청)" : "승인이 끝난 곡이에요",
-    );
-    heart.setAttribute("aria-label", `${heart.title} · ${item.request_count}명 신청`);
-    heart.disabled = !canJoin;
-    heart.addEventListener("click", async () => {
-      heart.disabled = true;
-      try {
-        await apiRequest(`/api/requests/tracks/${item.track_id}/join`, { method: "POST" });
-        showMessage("기존 신청곡에 함께 신청했습니다.", "success");
-        await Promise.all([loadCommunityRequests(), loadRequests()]);
-      } catch (error) {
-        showMessage(error.message);
-        heart.disabled = false;
-      }
-    });
-
     row.append(
       rank,
       makeCover(item.title, youtubeIdFromUrl(item.youtube_url)),
       makeTrackMain(item.title, item.artist_or_channel || "가수·채널 미입력", statusLine),
-      heart,
+      makeHeart(item),
     );
     return row;
   }));
