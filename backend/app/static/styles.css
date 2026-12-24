@@ -1760,6 +1760,178 @@ section[id] { scroll-margin-top: 1rem; }
   padding: 0.85rem 1rem 0.85rem 3.6rem;
 }
 
+/* YouTube 노래 찾기 칸 */
+.yt-panel {
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  inset: 0;
+  position: fixed;
+  z-index: 1045;
+}
+
+.yt-panel[hidden] { display: none; }
+
+.yt-panel-head {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+  padding: 0.9rem 1rem 0.6rem 1.1rem;
+}
+
+.yt-panel-head h2 {
+  align-items: center;
+  display: flex;
+  font-size: 1.15rem;
+  font-weight: 800;
+  gap: 0.5rem;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+.yt-panel-head .bi-youtube { color: #ff4d4d; font-size: 1.4rem; }
+
+.yt-search {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0 1rem 0.8rem;
+}
+
+.yt-search .form-control { border-radius: 999px; padding-inline: 1.1rem; }
+.yt-search .btn { flex-shrink: 0; }
+
+.yt-player {
+  aspect-ratio: 16 / 9;
+  background: #000;
+  flex-shrink: 0;
+  max-height: 45vh;
+}
+
+.yt-player iframe { border: 0; display: block; height: 100%; width: 100%; }
+
+.yt-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.5rem 0.5rem 1rem;
+}
+
+.yt-status {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  margin: 0;
+  padding: 0.5rem 0.6rem;
+}
+
+.yt-status:empty { display: none; }
+
+.yt-item {
+  align-items: center;
+  border-radius: var(--radius-md);
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: 6.75rem minmax(0, 1fr) auto;
+  padding: 0.5rem 0.6rem;
+}
+
+.yt-item:hover { background: var(--hover); }
+.yt-item.is-previewing { background: var(--accent-soft); }
+
+.yt-thumb {
+  aspect-ratio: 16 / 9;
+  background: none;
+  border: 0;
+  border-radius: 0.55rem;
+  overflow: hidden;
+  padding: 0;
+  position: relative;
+}
+
+.yt-thumb .cover { border-radius: inherit; height: 100%; isolation: isolate; width: 100%; }
+.yt-thumb:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.yt-thumb > .bi {
+  background: rgba(7, 9, 15, 0.7);
+  border-radius: 50%;
+  color: #fff;
+  display: grid;
+  font-size: 1.05rem;
+  height: 2rem;
+  left: 50%;
+  place-items: center;
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 2rem;
+}
+
+.yt-time {
+  background: rgba(7, 9, 15, 0.85);
+  border-radius: 0.3rem;
+  bottom: 0.25rem;
+  color: #fff;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  padding: 0 0.3rem;
+  position: absolute;
+  right: 0.25rem;
+}
+
+.yt-item .track-title {
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  display: -webkit-box;
+  font-size: 0.88rem;
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.yt-panel-foot {
+  align-items: center;
+  border-top: 1px solid var(--line);
+  color: var(--text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+  gap: 0.25rem 0.75rem;
+  justify-content: space-between;
+  padding: 0.75rem 1.1rem calc(0.75rem + env(safe-area-inset-bottom));
+}
+
+.yt-panel-foot a {
+  align-items: center;
+  display: inline-flex;
+  font-weight: 700;
+  gap: 0.4rem;
+  padding: 0.25rem 0;
+  text-decoration: none;
+}
+
+@media (max-width: 991.98px) {
+  .has-yt-panel { overflow: hidden; }
+}
+
+@media (min-width: 992px) {
+  .yt-panel {
+    border-left: 1px solid var(--line-strong);
+    left: auto;
+    width: var(--yt-panel-w, 25rem);
+  }
+
+  .student-body.has-yt-panel { padding-right: var(--yt-panel-w, 25rem); }
+  .student-body.has-yt-panel .mini-player {
+    left: calc((100% - var(--yt-panel-w, 25rem)) / 2);
+    width: calc(100% - var(--yt-panel-w, 25rem) - 2rem);
+  }
+}
+
+@media (min-width: 992px) and (max-width: 1199.98px) {
+  .has-yt-panel .request-hero { grid-template-columns: 1fr; }
+  .has-yt-panel .preview-cover { display: none; }
+}
+
 .request-form-actions {
   align-items: center;
   display: flex;

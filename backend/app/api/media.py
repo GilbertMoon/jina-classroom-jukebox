@@ -33,6 +33,7 @@ from backend.app.services.media import (
     ytdlp_acquisition_provider,
 )
 from backend.app.services.youtube_metadata import MetadataUnavailable, lookup_song
+from backend.app.services.youtube_search import SearchUnavailable, search_videos
 from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
 
 
@@ -68,6 +69,18 @@ def youtube_metadata(payload: MetadataRequest, user: UserWithCsrf):
     except MetadataUnavailable as exc:
         raise HTTPException(503, "곡 정보를 찾지 못했습니다. 직접 입력해 주세요.") from exc
     return {"title": title, "artist_or_channel": artist or None}
+
+
+class YoutubeSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=100)
+
+
+@router.post("/youtube-search")
+def youtube_search(payload: YoutubeSearchRequest, user: UserWithCsrf):
+    try:
+        return {"items": search_videos(payload.query)}
+    except SearchUnavailable as exc:
+        raise HTTPException(503, "지금은 검색할 수 없어요. 잠시 뒤 다시 해 주세요.") from exc
 
 
 class YtDlpDownloadRequest(BaseModel):

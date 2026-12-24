@@ -32,6 +32,7 @@ from backend.app.models import (
 from backend.app.models.entities import MediaStatus, RequestStatus, UserRole
 from backend.app.security import hash_password
 from backend.app.services import media as media_service
+from backend.app.services import youtube_search
 from backend.app.services.media import (
     AudioLoudnessNormalizer,
     MediaInspection,
@@ -423,6 +424,81 @@ def test_admin_can_login_open_dashboard_and_logout() -> None:
 
 def test_anonymous_user_cannot_read_player_status() -> None:
     assert run(get("/api/player/status")).status_code == 401
+
+
+def test_student_can_search_youtube_and_results_are_cleaned_and_reused(monkeypatch) -> None:
+    calls = []
+
+    def fake_entries(query: str) -> list[dict]:
+        calls.append(query)
+        return [
+            {"id": "dQw4w9WgXcQ", "title": " Song ", "channel": "Channel", "duration": 213.0},
+            {"id": "jNQXAC9IVRw", "title": "Live now", "live_status": "is_live"},
+            {"id": "UC-not-a-video-id", "title": "Channel result"},
+            {"id": "BzYnNdJhZQw", "title": None},
+        ]
+
+    monkeypatch.setattr(youtube_search, "_fetch_entries", fake_entries)
+    youtube_search._cached_search.cache_clear()
+
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            anonymous = await client.post("/api/media/youtube-search", json={"query": "song"})
+            csrf = await login(client, "student@example.com", "student-password")
+            no_csrf = await client.post("/api/media/youtube-search", json={"query": "song"})
+            headers = {"X-CSRF-Token": csrf}
+            first = await client.post(
+                "/api/media/youtube-search", headers=headers, json={"query": "My  Song"}
+            )
+            again = await client.post(
+                "/api/media/youtube-search", headers=headers, json={"query": " my song "}
+            )
+            too_long = await client.post(
+                "/api/media/youtube-search", headers=headers, json={"query": "a" * 101}
+            )
+            monkeypatch.setenv("YTDLP_ENABLED", "false")
+            disabled = await client.post(
+                "/api/media/youtube-search", headers=headers, json={"query": "my song"}
+            )
+        return anonymous, no_csrf, first, again, too_long, disabled
+
+    anonymous, no_csrf, first, again, too_long, disabled = run(scenario())
+    youtube_search._cached_search.cache_clear()
+    assert anonymous.status_code == 401
+    assert no_csrf.status_code == 403
+    assert first.status_code == 200
+    assert first.json() == {
+        "items": [
+            {
+                "video_id": "dQw4w9WgXcQ",
+                "title": "Song",
+                "channel": "Channel",
+                "duration_seconds": 213,
+            }
+        ]
+    }
+    assert again.json() == first.json()
+    assert calls == ["my song"]
+    assert too_long.status_code == 422
+    assert disabled.status_code == 503
+
+
+def test_failed_youtube_search_is_not_remembered(monkeypatch) -> None:
+    attempts = []
+
+    def flaky(query: str) -> list[dict]:
+        attempts.append(query)
+        if len(attempts) == 1:
+            raise youtube_search.SearchUnavailable
+        return [{"id": "dQw4w9WgXcQ", "title": "Song"}]
+
+    monkeypatch.setattr(youtube_search, "_fetch_entries", flaky)
+    youtube_search._cached_search.cache_clear()
+    with pytest.raises(youtube_search.SearchUnavailable):
+        youtube_search.search_videos("song")
+    assert [item["video_id"] for item in youtube_search.search_videos("song")] == ["dQw4w9WgXcQ"]
+    youtube_search._cached_search.cache_clear()
 
 
 def test_student_can_read_status_but_cannot_control_player() -> None:
