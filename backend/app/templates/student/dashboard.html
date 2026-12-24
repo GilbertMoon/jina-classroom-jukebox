@@ -10,7 +10,7 @@
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-9" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-10" rel="stylesheet">
   </head>
   <body class="student-body">
     <header class="student-topbar">
@@ -19,6 +19,9 @@
         <span class="brand-name"><strong>Classroom</strong><span>Jukebox</span></span>
       </div>
       <div class="d-flex align-items-center gap-2">
+        {% if user.role == "ADMIN" %}
+        <a class="btn btn-sm btn-outline-light topbar-link" href="/admin"><i class="bi bi-speedometer2" aria-hidden="true"></i><span>관리자 화면</span></a>
+        {% endif %}
         {% set initial = user.name[:1] %}
         <span class="avatar avatar-sm" aria-hidden="true">{{ initial }}</span>
         <span class="small fw-semibold d-none d-sm-inline">{{ user.name }}</span>

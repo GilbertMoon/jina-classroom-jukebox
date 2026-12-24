@@ -11,9 +11,9 @@ from sqlalchemy.orm import selectinload
 from backend.app.auth_dependencies import (
     AdminUser,
     AdminUserWithCsrf,
+    CurrentUser,
     DatabaseSession,
-    StudentUser,
-    StudentUserWithCsrf,
+    UserWithCsrf,
 )
 from backend.app.models import ControlAuditLog, SongRequest, Track, TrackLike
 from backend.app.models.entities import MediaStatus, RequestStatus, utc_now
@@ -192,7 +192,7 @@ def create_or_resubmit_request(
 @router.post("", response_model=SongRequestResponse, status_code=status.HTTP_201_CREATED)
 async def create_song_request(
     payload: CreateSongRequest,
-    user: StudentUserWithCsrf,
+    user: UserWithCsrf,
     db: DatabaseSession,
 ):
     video_id = extract_youtube_video_id(payload.youtube_url)
@@ -237,7 +237,7 @@ async def create_song_request(
 
 
 @router.get("/me", response_model=list[SongRequestResponse])
-async def list_my_song_requests(user: StudentUser, db: DatabaseSession):
+async def list_my_song_requests(user: CurrentUser, db: DatabaseSession):
     requests = db.scalars(
         select(SongRequest)
         .options(selectinload(SongRequest.track))
@@ -248,7 +248,7 @@ async def list_my_song_requests(user: StudentUser, db: DatabaseSession):
 
 
 @router.get("/community", response_model=list[CommunitySongRequestResponse])
-async def list_community_song_requests(user: StudentUser, db: DatabaseSession):
+async def list_community_song_requests(user: CurrentUser, db: DatabaseSession):
     requests = db.scalars(
         select(SongRequest)
         .options(selectinload(SongRequest.track))
@@ -296,7 +296,7 @@ def like_response(db, track_id: UUID, user_id: UUID) -> TrackLikeResponse:
 
 
 @router.put("/tracks/{track_id}/like", response_model=TrackLikeResponse)
-async def like_track(track_id: UUID, user: StudentUserWithCsrf, db: DatabaseSession):
+async def like_track(track_id: UUID, user: UserWithCsrf, db: DatabaseSession):
     requested = db.scalar(
         select(SongRequest.id)
         .where(
@@ -327,7 +327,7 @@ async def like_track(track_id: UUID, user: StudentUserWithCsrf, db: DatabaseSess
 
 
 @router.delete("/tracks/{track_id}/like", response_model=TrackLikeResponse)
-async def unlike_track(track_id: UUID, user: StudentUserWithCsrf, db: DatabaseSession):
+async def unlike_track(track_id: UUID, user: UserWithCsrf, db: DatabaseSession):
     user_id = user.id
     db.execute(
         delete(TrackLike).where(
@@ -344,7 +344,7 @@ async def unlike_track(track_id: UUID, user: StudentUserWithCsrf, db: DatabaseSe
     status_code=status.HTTP_201_CREATED,
 )
 async def join_community_song_request(
-    track_id: UUID, user: StudentUserWithCsrf, db: DatabaseSession
+    track_id: UUID, user: UserWithCsrf, db: DatabaseSession
 ):
     track = db.get(Track, track_id)
     pending_exists = db.scalar(
@@ -374,7 +374,7 @@ async def join_community_song_request(
 
 @router.delete("/{request_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def cancel_song_request(
-    request_id: UUID, user: StudentUserWithCsrf, db: DatabaseSession
+    request_id: UUID, user: UserWithCsrf, db: DatabaseSession
 ):
     song_request = db.scalar(
         select(SongRequest).where(

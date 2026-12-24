@@ -11,7 +11,7 @@ from backend.app.api.song_requests import (
     create_or_resubmit_request,
     response_from_model,
 )
-from backend.app.auth_dependencies import DatabaseSession, StudentUser, StudentUserWithCsrf
+from backend.app.auth_dependencies import CurrentUser, DatabaseSession, UserWithCsrf
 from backend.app.models import Track, WishListItem
 from backend.app.youtube import canonical_youtube_url, extract_youtube_video_id
 
@@ -55,7 +55,7 @@ def response_from_wish(item: WishListItem) -> WishListItemResponse:
 
 @router.post("", response_model=WishListItemResponse, status_code=status.HTTP_201_CREATED)
 async def create_wish_list_item(
-    payload: CreateWishListItem, user: StudentUserWithCsrf, db: DatabaseSession
+    payload: CreateWishListItem, user: UserWithCsrf, db: DatabaseSession
 ):
     video_id = extract_youtube_video_id(payload.youtube_url)
     if video_id is None:
@@ -90,7 +90,7 @@ async def create_wish_list_item(
 
 
 @router.get("/me", response_model=list[WishListItemResponse])
-async def list_my_wish_list(user: StudentUser, db: DatabaseSession):
+async def list_my_wish_list(user: CurrentUser, db: DatabaseSession):
     items = db.scalars(
         select(WishListItem)
         .options(selectinload(WishListItem.track))
@@ -113,7 +113,7 @@ def owned_wish_item(db, item_id: UUID, user_id: UUID) -> WishListItem:
 
 @router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_wish_list_item(
-    item_id: UUID, user: StudentUserWithCsrf, db: DatabaseSession
+    item_id: UUID, user: UserWithCsrf, db: DatabaseSession
 ):
     item = owned_wish_item(db, item_id, user.id)
     db.delete(item)
@@ -122,7 +122,7 @@ async def delete_wish_list_item(
 
 @router.post("/{item_id}/request", response_model=SongRequestResponse)
 async def convert_wish_to_request(
-    item_id: UUID, user: StudentUserWithCsrf, db: DatabaseSession
+    item_id: UUID, user: UserWithCsrf, db: DatabaseSession
 ):
     item = owned_wish_item(db, item_id, user.id)
     track = item.track

@@ -519,7 +519,7 @@ def test_student_can_read_status_but_cannot_control_player() -> None:
     assert control.status_code == 403
 
 
-def test_role_specific_dashboards_reject_the_other_role() -> None:
+def test_only_admin_dashboard_rejects_the_other_role() -> None:
     async def scenario():
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as student:
@@ -533,7 +533,8 @@ def test_role_specific_dashboards_reject_the_other_role() -> None:
 
     student_to_admin, admin_to_student = run(scenario())
     assert student_to_admin.status_code == 403
-    assert admin_to_student.status_code == 403
+    assert admin_to_student.status_code == 200
+    assert 'href="/admin"' in admin_to_student.text
 
 
 def test_student_can_open_dashboard_create_and_list_own_request() -> None:
@@ -733,7 +734,7 @@ def test_student_can_like_and_unlike_without_requesting_again() -> None:
     assert (after["like_count"], after["request_count"]) == (2, 1)
     assert (after["liked_by_me"], after["requested_by_me"]) == (True, False)
     assert (admin_view["like_count"], admin_view["request_count"]) == (2, 1)
-    assert admin_like.status_code == 403
+    assert admin_like.json()["like_count"] == 3
     assert unknown.status_code == 404
 
 
@@ -912,7 +913,7 @@ def test_wish_list_is_private_and_converts_to_request() -> None:
     assert requests.json()[0]["title"] == "Wish Song"
 
 
-def test_song_request_requires_student_role_and_csrf() -> None:
+def test_song_request_requires_login_and_csrf() -> None:
     async def scenario():
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as student:
@@ -924,21 +925,60 @@ def test_song_request_requires_student_role_and_csrf() -> None:
                     "title": "Test Song",
                 },
             )
-        async with AsyncClient(transport=transport, base_url="http://test") as admin:
-            admin_csrf = await login(admin, "admin@example.com", "admin-password")
-            admin_request = await admin.post(
+        async with AsyncClient(transport=transport, base_url="http://test") as anon:
+            anonymous = await anon.post(
                 "/api/requests",
-                headers={"X-CSRF-Token": admin_csrf},
+                headers={"X-CSRF-Token": "anything"},
                 json={
                     "youtube_url": "https://youtu.be/dQw4w9WgXcQ",
                     "title": "Test Song",
                 },
             )
-        return no_csrf, admin_request
+        return no_csrf, anonymous
 
-    no_csrf, admin_request = run(scenario())
+    no_csrf, anonymous = run(scenario())
     assert no_csrf.status_code == 403
-    assert admin_request.status_code == 403
+    assert anonymous.status_code == 401
+
+
+def test_admin_can_request_songs_and_still_approves_them() -> None:
+    async def scenario():
+        transport = ASGITransport(app=app)
+        async with (
+            AsyncClient(transport=transport, base_url="http://test") as admin,
+            AsyncClient(transport=transport, base_url="http://test") as student,
+        ):
+            csrf = await login(admin, "admin@example.com", "admin-password")
+            headers = {"X-CSRF-Token": csrf}
+            await login(student, "student@example.com", "student-password")
+            song = {"youtube_url": "https://youtu.be/dQw4w9WgXcQ", "title": "Admin Song"}
+            created = await admin.post("/api/requests", headers=headers, json=song)
+            mine = (await admin.get("/api/requests/me")).json()
+            seen = (await student.get("/api/requests/community")).json()
+            review_list = (await admin.get("/api/requests")).json()
+            approved = await approve_request(admin, csrf, created.json()["id"])
+            wish = await admin.post(
+                "/api/wishlist",
+                headers=headers,
+                json={"youtube_url": "https://youtu.be/9bZkp7q19f0", "title": "Later"},
+            )
+            converted = await admin.post(
+                f"/api/wishlist/{wish.json()['id']}/request", headers=headers
+            )
+            cancelled = await admin.delete(
+                f"/api/requests/{converted.json()['id']}", headers=headers
+            )
+        return created, mine, seen, review_list, approved, converted, cancelled
+
+    created, mine, seen, review_list, approved, converted, cancelled = run(scenario())
+    assert created.status_code == 201
+    assert created.json()["status"] == "PENDING"
+    assert [item["title"] for item in mine] == ["Admin Song"]
+    assert seen[0]["requested_by_me"] is False
+    assert review_list[0]["requester_email"] == "admin@example.com"
+    assert approved["status"] == "APPROVED"
+    assert converted.status_code == 200
+    assert cancelled.status_code == 204
 
 
 def test_admin_can_list_and_approve_pending_request() -> None:
@@ -2334,7 +2374,7 @@ def test_dashboard_pages_redirect_by_authentication_and_role() -> None:
     assert anon_student.status_code == 303
     assert anon_student.headers["location"] == "/login"
     assert student_admin.status_code == 403
-    assert admin_student.status_code == 403
+    assert admin_student.status_code == 200
 
 
 def test_audio_loudness_normalizer_two_pass_and_fallback(tmp_path, monkeypatch) -> None:
