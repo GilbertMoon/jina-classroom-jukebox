@@ -869,6 +869,7 @@ input[type="time"]::-webkit-calendar-picker-indicator { filter: invert(0.75); }
   gap: 0.85rem;
   padding: 0.7rem 0.75rem;
   text-align: left;
+  text-decoration: none;
   transition: color 0.15s ease, background-color 0.15s ease;
   width: 100%;
 }
@@ -2001,6 +2002,18 @@ section[id] { scroll-margin-top: 1rem; }
 }
 
 .heart-btn .bi { font-size: 1.15rem; }
+
+/* 관리자가 신청 화면에 들어왔을 때만 보이는 돌아가기 버튼 */
+.topbar-link {
+  align-items: center;
+  border-radius: 999px;
+  display: inline-flex;
+  font-weight: 600;
+  gap: 0.4rem;
+  min-height: 2.5rem;
+  padding-inline: 0.85rem;
+  white-space: nowrap;
+}
 
 /* 학생 화면: 지금 교실에서 나오는 곡 (떠 있는 작은 카드) */
 .mini-player {

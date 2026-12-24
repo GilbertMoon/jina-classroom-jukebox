@@ -155,13 +155,10 @@ async def register_page(request: Request) -> HTMLResponse:
 async def student_dashboard(
     request: Request, db: Session = Depends(get_db)
 ):
+    """Render the song request page. Administrators can request songs here too."""
     user = get_optional_session_user(request, db)
     if user is None:
         return RedirectResponse(url="/login", status_code=303)
-    if user.role != UserRole.STUDENT:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="학생 권한이 필요합니다."
-        )
     return templates.TemplateResponse(
         request,
         "student/dashboard.html",

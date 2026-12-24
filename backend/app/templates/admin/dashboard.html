@@ -16,7 +16,7 @@
     >
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=integrated-player-2" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-10" rel="stylesheet">
   </head>
   <body>
     {% macro transport(large=false) %}
@@ -39,8 +39,10 @@
           <button id="tab-playback" class="dashboard-tab is-active" type="button" role="tab" data-tab="playback" aria-controls="panel-playback" aria-selected="true"><i class="bi bi-disc" aria-hidden="true"></i><span>지금 재생</span></button>
           <button id="tab-playlists" class="dashboard-tab" type="button" role="tab" data-tab="playlists" aria-controls="panel-playlists" aria-selected="false"><i class="bi bi-music-note-list" aria-hidden="true"></i><span>플레이리스트</span></button>
           <button id="tab-schedules" class="dashboard-tab" type="button" role="tab" data-tab="schedules" aria-controls="panel-schedules" aria-selected="false"><i class="bi bi-alarm" aria-hidden="true"></i><span>자동 스케줄</span></button>
-          <p class="side-nav-label">관리</p>
+          <p class="side-nav-label">신청</p>
+          <a class="dashboard-tab" href="/student"><i class="bi bi-plus-circle" aria-hidden="true"></i><span>노래 신청</span></a>
           <button id="tab-requests" class="dashboard-tab" type="button" role="tab" data-tab="requests" aria-controls="panel-requests" aria-selected="false"><i class="bi bi-inbox" aria-hidden="true"></i><span>신청곡 승인</span> <span class="tab-badge d-none" data-tab-badge="requests">0</span></button>
+          <p class="side-nav-label">관리</p>
           <button id="tab-media" class="dashboard-tab" type="button" role="tab" data-tab="media" aria-controls="panel-media" aria-selected="false"><i class="bi bi-collection-play" aria-hidden="true"></i><span>음원 라이브러리</span></button>
           <button id="tab-users" class="dashboard-tab" type="button" role="tab" data-tab="users" aria-controls="panel-users" aria-selected="false"><i class="bi bi-person-check" aria-hidden="true"></i><span>가입 승인</span> <span class="tab-badge d-none" data-tab-badge="users">0</span></button>
         </nav>
@@ -322,7 +324,7 @@
           <section aria-labelledby="review-heading">
             <div class="page-head">
               <div>
-                <p class="eyebrow mb-0">STUDENT REQUESTS</p>
+                <p class="eyebrow mb-0">SONG REQUESTS</p>
                 <h2 id="review-heading">신청곡 승인</h2>
                 <p class="page-desc">승인한 곡은 yt-dlp 다운로드나 로컬 음원 등록으로 바로 재생 준비할 수 있어요.</p>
               </div>
