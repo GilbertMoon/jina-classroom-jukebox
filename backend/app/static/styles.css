@@ -1256,7 +1256,6 @@ section[id] { scroll-margin-top: 1rem; }
 #current-queue.is-shuffled .track-rank { display: none; }
 .queue-next, .library-start, .track-play, #playlist-shuffle-button { color: #bfb4ff; }
 .queue-next { flex-shrink: 0; font-size: 0.78rem; font-weight: 600; }
-.device-details { font-size: 0.88rem; margin-top: 1.25rem; color: var(--text-muted); }
 .library-actions { margin: 0 0 1.3rem; }
 .play-slot, .track-play { flex: 0 0 2.25rem; }
 .playlist-more { position: relative; }
@@ -1283,64 +1282,40 @@ section[id] { scroll-margin-top: 1rem; }
 
 /* ---------- 운영 상태 ---------- */
 
-.ops-card.is-emergency {
-  background: rgba(127, 29, 29, 0.28);
-  border-color: rgba(248, 113, 113, 0.55);
-}
+/* 평소에는 작은 표시 하나만 보이고, 누르면 비상 정지와 최근 기록이 펼쳐짐 */
+.ops-menu { flex-shrink: 0; position: relative; z-index: 6; }
+.ops-menu summary { cursor: pointer; font-size: 0.8rem; list-style: none; padding: 0.45rem 0.8rem; }
+.ops-menu summary::-webkit-details-marker { display: none; }
+.ops-menu summary:hover { filter: brightness(1.2); }
+.ops-menu summary .bi { font-size: 0.7rem; transition: transform 0.15s; }
+.ops-menu[open] summary .bi { transform: rotate(180deg); }
+.ops-name { color: var(--text-muted); font-weight: 600; }
 
-.ops-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-  margin: 0;
-}
-
-.ops-chip {
-  align-items: center;
+.ops-menu .panel {
   background: var(--surface-2);
-  border-radius: 999px;
-  color: var(--text-muted);
-  display: inline-flex;
-  font-size: 0.8rem;
-  gap: 0.45rem;
-  padding: 0.35rem 0.8rem 0.35rem 0.65rem;
+  box-shadow: var(--shadow);
+  margin-top: 0.5rem;
+  padding: 1rem;
+  position: absolute;
+  right: 0;
+  width: min(21rem, calc(100vw - 2rem));
 }
 
-.ops-chip strong { color: var(--text); font-weight: 600; }
+.ops-description { color: var(--text); font-size: 0.86rem; margin-bottom: 0.8rem; }
+.ops-history-title { color: var(--text-muted); font-size: 0.8rem; font-weight: 600; margin: 1.1rem 0 0.3rem; }
 
-.ops-chip::before {
-  background: var(--text-faint);
-  border-radius: 50%;
-  content: "";
-  height: 0.5rem;
-  width: 0.5rem;
-}
-
-.ops-chip.is-ok::before { background: var(--green); box-shadow: 0 0 0.5rem rgba(52, 211, 153, 0.6); }
-.ops-chip.is-info::before { background: var(--cyan); }
-.ops-chip.is-danger { background: rgba(248, 113, 113, 0.14); }
-.ops-chip.is-danger::before { background: var(--red); box-shadow: 0 0 0.5rem rgba(248, 113, 113, 0.6); }
-.ops-chip.is-danger strong { color: #fca5a5; }
-
-.ops-history summary {
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 0.85rem;
-  font-weight: 600;
-}
-
-.ops-history summary:hover { color: var(--text); }
-
-.ops-history ul {
-  border-left: 2px solid var(--line);
-  color: var(--text-muted);
+.ops-history {
+  font-size: 0.82rem;
   list-style: none;
-  max-height: 14rem;
+  margin: 0;
+  max-height: 13rem;
   overflow-y: auto;
-  padding-left: 0.9rem;
+  padding: 0;
+  scrollbar-width: thin;
 }
 
-.ops-history li { padding: 0.15rem 0; }
+.ops-history li { display: flex; gap: 0.7rem; padding: 0.25rem 0; }
+.ops-history time { color: var(--text-muted); flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
 /* ---------- 플레이리스트 ---------- */
 
@@ -2423,7 +2398,6 @@ section[id] { scroll-margin-top: 1rem; }
   .playlist-more { position: static; }
   .playlist-more .panel { right: 0; }
   .app-topbar { gap: 0.4rem; }
-  #player-refresh-button span { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -12,9 +12,6 @@ const elements = {
   alert: document.querySelector("#alert"),
   appMain: document.querySelector(".app-main"),
   nowHero: document.querySelector("#now-hero"),
-  connectionBadge: document.querySelector("#connection-badge"),
-  connectionTitle: document.querySelector("#connection-title"),
-  connectionDescription: document.querySelector("#connection-description"),
   queue: document.querySelector("#current-queue"),
   queueSource: document.querySelector("#queue-source"),
   queuePosition: document.querySelector("#queue-position"),
@@ -73,7 +70,6 @@ const elements = {
   scheduleVolume: document.querySelector("#schedule-volume"),
   scheduleList: document.querySelector("#schedule-list"),
   scheduleRefreshButton: document.querySelector("#schedule-refresh-button"),
-  playerRefreshButton: document.querySelector("#player-refresh-button"),
   playlistShuffleButton: document.querySelector("#playlist-shuffle-button"),
   modeButtons: document.querySelectorAll("[data-mode]"),
   libraryButtons: document.querySelectorAll("[data-library]"),
@@ -100,31 +96,6 @@ function bindText(name, value) {
   document.querySelectorAll(`[data-bind="${name}"]`).forEach((element) => {
     element.textContent = value;
   });
-}
-
-function renderConnection(backend, connected) {
-  const badge = elements.connectionBadge;
-  if (backend === "mpd" && connected) {
-    badge.className = "status-pill is-success";
-    badge.textContent = "MPD Online";
-    elements.connectionTitle.textContent = "MPD 오디오 서버 연결됨";
-    elements.connectionDescription.textContent =
-      "실제 MPD 오디오 장치와 연결되어 있습니다. 재생·볼륨 명령이 즉시 출력됩니다.";
-    return;
-  }
-  if (!connected) {
-    badge.className = "status-pill is-danger";
-    badge.textContent = backend === "mpd" ? "MPD Offline" : "연결 끊김";
-    elements.connectionTitle.textContent = "오디오 재생 서버 오프라인";
-    elements.connectionDescription.textContent =
-      "MPD 서버에 연결할 수 없습니다. MPD 실행 상태와 포트(6600)를 확인해 주세요.";
-    return;
-  }
-  badge.className = "status-pill is-info";
-  badge.textContent = "모의 재생기";
-  elements.connectionTitle.textContent = "개발용 모의 플레이어 모드";
-  elements.connectionDescription.textContent =
-    "현재 메모리 모의 재생기로 동작 중입니다. 실제 소리를 내려면 PLAYER_BACKEND=mpd로 전환하세요.";
 }
 
 /* 재생기가 알려 준 시간이 그대로면 소리가 안 나가는 중이므로 화면만 앞서 가지 않음 */
@@ -354,13 +325,7 @@ function render(state) {
     current_track: { ...state.current_track },
   };
   if (state.dislike_counts) dislikeCounts = state.dislike_counts;
-  renderConnection(state.backend || state.connection || "fake", state.connected !== false);
-  if (progressStalled) {
-    elements.connectionBadge.className = "status-pill is-warning";
-    elements.connectionBadge.textContent = "소리 확인 필요";
-    elements.connectionDescription.textContent =
-      "재생 중인데 시간이 흐르지 않아요. 스피커가 꺼졌거나 연결이 끊겼는지 확인해 주세요.";
-  }
+  renderOperations();
 
   const playing = state.playback_state === "playing";
   const [label, tone] = progressStalled
@@ -455,7 +420,9 @@ async function request(url, options = {}) {
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(payload, response.status));
+    throw Object.assign(
+      new Error(extractErrorMessage(payload, response.status)), { status: response.status },
+    );
   }
   if (response.status === 204) return null;
   return response.json();
@@ -1936,44 +1903,42 @@ elements.reviewRefreshButton.addEventListener("click", loadReviewList);
 elements.mediaRefreshButton.addEventListener("click", loadMediaLibrary);
 elements.userRefreshButton.addEventListener("click", loadPendingUsers);
 
-async function refreshPlayer({ silent = false } = {}) {
-  const label = elements.playerRefreshButton.querySelector("span");
-  if (!silent) {
-    elements.playerRefreshButton.disabled = true;
-    label.textContent = "확인 중…";
-  }
+async function refreshPlayer() {
   try {
     const previous = lastPlayerState;
-    const state = await request("/api/player/status", { silent });
+    const state = await request("/api/player/status", { silent: true });
     if (previous === lastPlayerState && !startingQueue && !changingMode) {
       checkProgress(state);
       render(state);
     }
-  } catch (error) {
-    try {
-      const health = await request("/api/player/health", { silent: true });
-      renderConnection(health.backend, health.connected);
-    } catch {
-      renderConnection("mpd", false);
-    }
-    if (!silent) {
-      showError(error);
-    }
-  } finally {
-    if (!silent) {
-      elements.playerRefreshButton.disabled = false;
-      label.textContent = "상태 새로고침";
-    }
+  } catch {
+    // 연결 문제는 위쪽 「운영 상태」가 알려 줌
   }
 }
 
-elements.playerRefreshButton.addEventListener("click", () => refreshPlayer({ silent: false }));
-
 /* ---------- 운영 상태 ---------- */
 
-const operationsStatus = document.querySelector("#operations-status");
+const operationsMenu = document.querySelector("#operations-menu");
+const operationsSummary = document.querySelector("#operations-summary");
+const operationsLabel = document.querySelector("#operations-label");
+const operationsDescription = document.querySelector("#operations-description");
+const operationsLogin = document.querySelector("#operations-login");
 const operationsHistory = document.querySelector("#operations-history");
+const emergencyStop = document.querySelector("#emergency-stop");
+const emergencyRelease = document.querySelector("#emergency-release");
 const historyLabels = {
+  "player.play": "재생",
+  "player.pause": "일시정지",
+  "player.stop": "정지",
+  "player.next": "다음 곡",
+  "player.previous": "이전 곡",
+  "player.play_all": "전체 재생",
+  "player.options": "셔플 · 반복 바꾸기",
+  "player.volume": "볼륨 바꾸기",
+  "player.mute": "음소거 바꾸기",
+  "player.emergency_stop": "비상 정지",
+  "player.emergency_release": "비상 정지 해제",
+  "player.emergency_failed": "비상 정지 때 재생기를 멈추지 못했어요",
   "player.sound_reconnected": "소리가 멈춰서 스피커를 다시 연결했어요",
   "player.vote_skip": "학생 스킵 투표로 다음 곡 재생",
   "player.song_deleted": "관리자가 노래를 삭제했어요",
@@ -1982,41 +1947,68 @@ const historyLabels = {
   "player.song_withdrawn": "신청한 사람이 노래를 뺐어요",
   "player.nightly_cleanup": "자정 정리로 좋아요 많은 10곡만 남겼어요",
 };
-const operationsCard = document.querySelector("#operations-card");
-const emergencyStop = document.querySelector("#emergency-stop");
-const emergencyRelease = document.querySelector("#emergency-release");
-const serviceLabels = {
-  online: "정상", offline: "연결 실패", simulation: "모의 재생",
-  running: "실행 중", inactive: "꺼짐", unverified: "미확인",
+const scheduleLabels = {
+  RUNNING: "예약 재생 시작", COMPLETED: "예약 재생 완료", FAILED: "예약 재생 실패",
 };
-const serviceTones = {
-  online: "is-ok", running: "is-ok", simulation: "is-info", offline: "is-danger",
-};
+let operations = null;
+let operationsError = null;
 let operationsPending = false;
 
-function makeOpsChip(name, value, tone = "") {
-  const chip = makeText("span", `ops-chip ${tone}`.trim(), name ? `${name} ` : "");
-  chip.append(makeText("strong", "", value));
-  return chip;
+const loggedOut = () => [401, 403].includes(operationsError?.status);
+
+/* 여러 상태 가운데 지금 알아야 할 것 하나만 보여 줌. 위에 있을수록 급한 것 */
+function describeOperations() {
+  if (loggedOut()) {
+    return ["is-danger", "로그인 풀림", "관리자 로그인이 풀렸어요. 다시 로그인해 주세요."];
+  }
+  if (operationsError?.status) {
+    return ["is-danger", "서버 오류", "서버나 DB에 문제가 있어요. 잠시 뒤에도 그대로면 서버를 확인해 주세요."];
+  }
+  if (operationsError) {
+    return ["is-danger", "서버 연결 끊김", "서버에 연결할 수 없어요. 인터넷과 서버가 켜져 있는지 확인해 주세요."];
+  }
+  if (!operations) return ["is-muted", "확인 중…", "잠시만 기다려 주세요."];
+  if (operations.emergency_stopped) {
+    return ["is-danger", "비상 정지 중", "해제해야 노래와 예약 재생이 다시 나와요."];
+  }
+  if (operations.mpd === "offline") {
+    return ["is-danger", "재생기 연결 끊김", "MPD 재생기에 연결할 수 없어요. MPD가 켜져 있는지 확인해 주세요."];
+  }
+  if (progressStalled) {
+    return ["is-warning", "소리 확인 필요", "재생 중인데 시간이 흐르지 않아요. 스피커가 꺼졌거나 연결이 끊겼는지 확인해 주세요."];
+  }
+  if (operations.mpd === "simulation") {
+    return ["is-info", "연습 모드", "모의 재생기라서 실제 소리는 나지 않아요."];
+  }
+  if (operations.scheduler !== "running") {
+    return ["is-warning", "자동 재생 꺼짐", "자동 스케줄과 자정 정리가 돌지 않고 있어요."];
+  }
+  return ["is-success", "정상", "재생기와 자동 스케줄이 잘 돌아가고 있어요."];
+}
+
+function renderOperations() {
+  const [tone, label, description] = describeOperations();
+  operationsSummary.className = `status-pill ${tone}`;
+  // 같은 글자를 다시 넣으면 화면 읽기 프로그램이 5초마다 읽음
+  if (operationsLabel.textContent !== label) operationsLabel.textContent = label;
+  operationsDescription.textContent = description;
+  operationsLogin.hidden = !loggedOut();
+  const stopped = Boolean(operations?.emergency_stopped);
+  emergencyStop.hidden = stopped;
+  emergencyRelease.hidden = !stopped;
 }
 
 async function refreshOperations() {
   if (operationsPending) return;
   operationsPending = true;
   try {
-    const state = await request("/api/player/operations", { silent: true });
-    const chips = [
-      ["웹", state.web], ["DB", state.database], ["MPD", state.mpd],
-      ["오디오", state.audio], ["스케줄러", state.scheduler],
-    ].map(([name, value]) => makeOpsChip(name, serviceLabels[value] || value, serviceTones[value]));
-    if (state.emergency_stopped) chips.unshift(makeOpsChip("", "비상 정지 중", "is-danger"));
-    operationsStatus.replaceChildren(...chips);
-    operationsCard.classList.toggle("is-emergency", Boolean(state.emergency_stopped));
-    emergencyRelease.disabled = !state.emergency_stopped;
-  } catch {
-    operationsStatus.replaceChildren(makeOpsChip("상태", "조회 실패 · 웹 또는 DB 연결을 확인해 주세요", "is-danger"));
+    operations = await request("/api/player/operations", { silent: true });
+    operationsError = null;
+  } catch (error) {
+    operationsError = error;
   } finally {
     operationsPending = false;
+    renderOperations();
   }
 }
 
@@ -2026,14 +2018,16 @@ async function refreshOperationsHistory() {
     const rows = [
       ...controls.map(({ action, at }) => ({ label: historyLabels[action] || action, at })),
       ...playback.map(({ result, at, error_code }) => ({
-        label: error_code ? `${result} · ${error_code}` : result, at,
+        label: [scheduleLabels[result] || result, error_code].filter(Boolean).join(" · "), at,
       })),
     ].sort((a, b) => new Date(b.at) - new Date(a.at));
     operationsHistory.replaceChildren(...rows.map(({ label, at }) => {
       const row = makeText("li", "", "");
       row.append(
-        makeText("span", "text-faint me-2", new Date(at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })),
-        label,
+        makeText("time", "", new Date(at).toLocaleString("ko-KR", {
+          timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+        })),
+        makeText("span", "", label),
       );
       return row;
     }));
@@ -2054,8 +2048,9 @@ async function changeEmergency(enabled) {
   } catch (error) {
     showError(error);
   } finally {
+    await Promise.all([refreshOperations(), refreshPlayer(), refreshOperationsHistory()]);
     emergencyStop.disabled = false;
-    await Promise.all([refreshOperations(), refreshPlayer({ silent: true }), refreshOperationsHistory()]);
+    emergencyRelease.disabled = false;
   }
 }
 
@@ -2063,8 +2058,17 @@ emergencyStop.addEventListener("click", () => changeEmergency(true));
 emergencyRelease.addEventListener("click", () => {
   if (window.confirm("비상 정지를 해제하면 예약 재생이 가능해집니다. 해제할까요?")) changeEmergency(false);
 });
-operationsHistory.parentElement.addEventListener("toggle", () => {
-  if (operationsHistory.parentElement.open) refreshOperationsHistory();
+operationsMenu.addEventListener("toggle", () => {
+  if (operationsMenu.open) refreshOperationsHistory();
+});
+document.addEventListener("click", (event) => {
+  if (!operationsMenu.contains(event.target)) operationsMenu.open = false;
+});
+operationsMenu.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    operationsMenu.open = false;
+    operationsSummary.focus();
+  }
 });
 
 elements.reviewFilters.addEventListener("click", (event) => {
@@ -2158,8 +2162,8 @@ activateTab(hashToTab[initialHash] || "playback", { updateHash: false });
 
 refreshOperations();
 window.setInterval(refreshOperations, 5000);
-refreshPlayer({ silent: true });
-window.setInterval(() => refreshPlayer({ silent: true }), 5000);
+refreshPlayer();
+window.setInterval(refreshPlayer, 5000);
 window.setInterval(() => {
   if (
     lastPlayerState?.playback_state === "playing" &&
