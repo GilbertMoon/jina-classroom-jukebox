@@ -17,7 +17,7 @@ const elements = {
   queuePosition: document.querySelector("#queue-position"),
   queueCount: document.querySelector("#queue-count"),
   volume: document.querySelector("#volume"),
-  volumeValue: document.querySelector("#volume-value"),
+  volumeNumber: document.querySelector("#volume-number"),
   muteButton: document.querySelector("#mute-button"),
   logoutButton: document.querySelector("#logout-button"),
   pendingUserList: document.querySelector("#pending-user-list"),
@@ -145,7 +145,8 @@ function paintCoverOnce(element, track) {
 }
 
 function renderVolumeFill() {
-  elements.volumeValue.textContent = `${elements.volume.value}%`;
+  // 숫자를 적는 중에는 5초마다 오는 새 상태가 덮어쓰지 않게 함
+  if (document.activeElement !== elements.volumeNumber) elements.volumeNumber.value = elements.volume.value;
   elements.volume.style.setProperty("--fill", `${elements.volume.value}%`);
 }
 
@@ -1893,7 +1894,7 @@ for (const button of elements.modeButtons) {
 
 elements.volume.addEventListener("input", renderVolumeFill);
 
-elements.volume.addEventListener("change", async () => {
+async function saveVolume() {
   try {
     const state = await request("/api/player/volume", {
       method: "PUT",
@@ -1903,6 +1904,26 @@ elements.volume.addEventListener("change", async () => {
   } catch (error) {
     showError(error);
   }
+}
+
+elements.volume.addEventListener("change", saveVolume);
+
+elements.volumeNumber.addEventListener("focus", () => elements.volumeNumber.select());
+elements.volumeNumber.addEventListener("change", () => {
+  // 35를 355로 잘못 적었을 때 갑자기 커지지 않게, 범위를 넘으면 원래 볼륨 그대로 둠
+  if (!elements.volumeNumber.validity.valid) {
+    showNotice("볼륨은 0부터 100까지 숫자로 적어 주세요.", "warning");
+    return;
+  }
+  if (elements.volumeNumber.value === "") return;
+  elements.volume.value = elements.volumeNumber.value;
+  renderVolumeFill();
+  saveVolume();
+});
+elements.volumeNumber.addEventListener("blur", renderVolumeFill);
+elements.volumeNumber.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") elements.volumeNumber.value = elements.volume.value;
+  if (["Enter", "Escape"].includes(event.key)) elements.volumeNumber.blur();
 });
 
 elements.muteButton.addEventListener("click", async () => {

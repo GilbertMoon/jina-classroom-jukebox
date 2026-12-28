@@ -179,7 +179,7 @@ python -m pip install -r requirements-dev.txt
 pytest
 ```
 
-`184 passed`가 표시되면 서버, API 문서, 로그인, 신청·음원·플레이리스트·스케줄과 Fake/MPD 재생 API가 정상이라는 뜻입니다.
+`187 passed`가 표시되면 서버, API 문서, 로그인, 신청·음원·플레이리스트·스케줄과 Fake/MPD 재생 API가 정상이라는 뜻입니다.
 
 ### 4. 개발 서버 실행하기
 

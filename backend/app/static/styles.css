@@ -1072,11 +1072,39 @@ section[id] { scroll-margin-top: 1rem; }
 
 .player-side .form-range { max-width: 8rem; }
 
-#volume-value {
+.volume-number {
+  align-items: center;
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
-  font-size: 0.75rem;
+  cursor: text;
+  display: flex;
+  flex-shrink: 0;
+  font-size: 0.8rem;
+  padding: 0.25rem 0.5rem 0.25rem 0.3rem;
+}
+
+.volume-number:hover { border-color: var(--line-strong); }
+.volume-number:focus-within { border-color: var(--accent); }
+
+.volume-number input {
+  appearance: textfield;
+  background: none;
+  border: 0;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
-  min-width: 2.2rem;
+  outline: 0;
+  padding: 0;
+  text-align: right;
+  width: 1.9rem;
+}
+
+.volume-number input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+
+/* 아이폰 · 아이패드는 글자가 16px보다 작은 칸을 누르면 화면을 확대함 */
+@media (pointer: coarse) {
+  .volume-number input { font-size: 1rem; }
 }
 
 .eq {
@@ -2392,8 +2420,8 @@ section[id] { scroll-margin-top: 1rem; }
 }
 
 @media (max-width: 575.98px) {
-  .player-side .form-range { width: 5.5rem; }
-  #volume-value { display: none; }
+  .player-side .form-range { width: 4rem; }
+  .player-now .track-sub { display: none; }
   .now-hero-controls { justify-content: space-between; gap: 0; width: 100%; }
   .now-hero { gap: 1rem; padding: 1.2rem; }
   .now-hero-controls .play-btn { height: 3rem; width: 3rem; }
