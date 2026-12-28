@@ -1074,19 +1074,27 @@ section[id] { scroll-margin-top: 1rem; }
 
 .volume-number {
   align-items: center;
-  background: rgba(148, 163, 184, 0.12);
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
   color: var(--text-muted);
   cursor: text;
   display: flex;
   flex-shrink: 0;
-  font-size: 0.8rem;
-  padding: 0.25rem 0.5rem 0.25rem 0.3rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  justify-content: center;
+  padding: 0.22rem 0;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  width: 3.5rem;
 }
 
-.volume-number:hover { border-color: var(--line-strong); }
-.volume-number:focus-within { border-color: var(--accent); }
+.volume-number:hover { border-color: var(--text-faint); }
+
+.volume-number:focus-within {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 0.2rem rgba(139, 124, 255, 0.18);
+}
 
 .volume-number input {
   appearance: textfield;
@@ -1094,17 +1102,23 @@ section[id] { scroll-margin-top: 1rem; }
   border: 0;
   color: var(--text);
   font-variant-numeric: tabular-nums;
+  font-weight: inherit;
   outline: 0;
   padding: 0;
-  text-align: right;
-  width: 1.9rem;
+  text-align: center;
+  width: 1.7rem;
+}
+
+/* 적은 글자만큼만 자리를 차지해서 숫자와 %가 함께 가운데에 옴 */
+@supports (field-sizing: content) {
+  .volume-number input { field-sizing: content; max-width: 2.2rem; min-width: 0.5rem; width: auto; }
 }
 
 .volume-number input::-webkit-inner-spin-button { appearance: none; margin: 0; }
 
 /* 아이폰 · 아이패드는 글자가 16px보다 작은 칸을 누르면 화면을 확대함 */
 @media (pointer: coarse) {
-  .volume-number input { font-size: 1rem; }
+  .volume-number input { font-size: 1rem; font-weight: 500; }
 }
 
 .eq {
