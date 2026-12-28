@@ -18,7 +18,7 @@ from backend.app.models import (
     TrackLike,
     User,
 )
-from backend.app.models.entities import MediaStatus
+from backend.app.models.entities import MediaStatus, RequestStatus
 from backend.app.services.nightly_cleanup import KEY, clean_up_if_due
 from backend.app.services.player import PlayerConnectionError, player
 from backend.app.services.request_line import load_queue, player_track
@@ -267,3 +267,100 @@ def test_short_lists_are_not_touched(count: int) -> None:
     assert saved_titles(songs["playlist"]) == TITLES[:count]
     with session() as db:
         assert db.scalars(select(ControlAuditLog)).all() == []
+
+
+def test_admin_reinstates_removed_requests_without_interrupting_playback() -> None:
+    songs = add_class_list()
+    track_id = songs["Song 01"]
+    add_request(track_id)
+    add_request(track_id, email="another@example.com")
+    play(TITLES[3:], songs)
+    clean_up()
+    before = player.status()["current_track"]
+    url = f"/api/media/{track_id}/reinstate"
+
+    async def scenario():
+        async with as_student() as student:
+            assert (await student.post(url)).status_code == 403
+            async with as_admin() as admin:
+                assert (await admin.get("/api/requests")).json()[0]["taken_off"]
+                assert (await admin.post(url, headers={"X-CSRF-Token": "invalid"})).status_code == 403
+                result = await admin.post(url)
+                assert result.status_code == 200
+                assert result.json() == {
+                    "restored_requests": 2, "media_status": "READY",
+                    "playlist_name": "Class Mix", "in_request_line": True,
+                }
+                assert (await admin.post(url)).status_code == 409
+                assert (await admin.post(f"/api/media/{uuid4()}/reinstate")).status_code == 404
+                assert not (await admin.get("/api/requests")).json()[0]["taken_off"]
+            mine = (await student.get("/api/requests/me")).json()[0]
+            assert mine["status"] == "APPROVED" and mine["reject_reason"] is None
+            assert not mine["taken_off"]
+
+    asyncio.run(scenario())
+    assert saved_titles(songs["playlist"]) == [*TITLES[3:], "Song 01"]
+    assert player.status()["current_track"]["id"] == before["id"]
+    assert queue_titles().count("Song 01") == 1
+    with session() as db:
+        log = db.scalars(select(ControlAuditLog).where(
+            ControlAuditLog.action == "player.song_reinstated"
+        )).one()
+        assert log.admin_id and len(log.payload["request_ids"]) == 2
+
+
+def test_reinstate_preserves_pending_and_manual_rejections() -> None:
+    songs = add_class_list()
+    track_id = songs["Song 01"]
+    add_request(track_id)
+    clean_up()
+    add_request(track_id, status=RequestStatus.PENDING, email="another@example.com")
+    url = f"/api/media/{track_id}/reinstate"
+
+    async def scenario():
+        async with as_admin() as admin:
+            assert (await admin.post(url)).status_code == 409
+            pending = (await admin.get("/api/requests")).json()[0]
+            assert pending["status"] == "PENDING"
+            reject = await admin.post(
+                f"/api/requests/{pending['id']}/review",
+                json={"decision": "REJECT", "reject_reason": "Keep this rejection"},
+            )
+            assert reject.status_code == 200
+            assert (await admin.get("/api/requests")).json()[0]["taken_off"]
+            assert (await admin.post(url)).json()["restored_requests"] == 1
+            assert (await admin.get("/api/requests")).json()[0]["status"] == "APPROVED"
+
+    asyncio.run(scenario())
+    with session() as db:
+        rejected = db.scalars(select(SongRequest).where(
+            SongRequest.status == RequestStatus.REJECTED
+        )).one()
+        assert rejected.reject_reason == "Keep this rejection"
+
+
+def test_reinstate_library_song_and_request_without_audio() -> None:
+    songs = add_class_list()
+    track_id = songs["Song 01"]
+    add_request(track_id)
+    with session() as db:
+        track = db.get(Track, track_id)
+        track.media_status = MediaStatus.PENDING_ACQUISITION
+        track.media_path = None
+        db.commit()
+    clean_up()
+
+    async def scenario():
+        async with as_admin() as admin:
+            missing = await admin.post(f"/api/media/{track_id}/reinstate")
+            assert missing.json()["media_status"] == "PENDING_ACQUISITION"
+            assert not missing.json()["in_request_line"]
+            direct = await admin.post(f"/api/media/{songs['Song 02']}/reinstate")
+            assert direct.json()["playlist_name"] == "Class Mix"
+            assert not direct.json()["in_request_line"]
+            assert direct.json()["restored_requests"] == 0
+            assert (await admin.post(f"/api/media/{songs['Song 02']}/reinstate")).status_code == 409
+
+    asyncio.run(scenario())
+    assert saved_titles(songs["playlist"]) == [*TITLES[3:], "Song 02"]
+    assert player.status()["playback_state"] == "stopped"

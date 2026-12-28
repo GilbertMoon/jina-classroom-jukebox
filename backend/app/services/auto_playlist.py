@@ -94,13 +94,20 @@ def _append_to_playlist(
     return name
 
 
+def append_to_auto_playlist(db: Session, track_id: UUID, admin_id: UUID) -> str | None:
+    """Append to the configured list if enabled. Call under playback_lock."""
+    choice = read_auto_playlist(db)
+    if choice.playlist is None:
+        return None
+    return _append_to_playlist(db, choice.playlist.id, track_id, admin_id)
+
+
 def place_ready_track(db: Session, track_id: UUID, admin_id: UUID) -> PlacedTrack:
     """Append a ready request to the chosen playlist and to the request line.
 
     The audio is already stored, so a playlist or player problem never fails the caller.
     """
     with playback_lock:
-        choice = read_auto_playlist(db)
         track = db.get(Track, track_id)
         if track is None or track.media_status != MediaStatus.READY:
             return PlacedTrack()
@@ -117,9 +124,5 @@ def place_ready_track(db: Session, track_id: UUID, admin_id: UUID) -> PlacedTrac
             track.media_status = MediaStatus.BLOCKED
             db.commit()
             return PlacedTrack()
-        name = (
-            _append_to_playlist(db, choice.playlist.id, track_id, admin_id)
-            if choice.playlist is not None
-            else None
-        )
+        name = append_to_auto_playlist(db, track_id, admin_id)
         return PlacedTrack(name, join_request_line(db, track_id))

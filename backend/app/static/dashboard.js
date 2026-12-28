@@ -305,7 +305,7 @@ function makeQueueTakeOut(track) {
 function makeQueueDelete(track) {
   const button = makeButton("btn btn-sm btn-ghost queue-delete", "trash3", "삭제", `'${track.title}' 모든 플레이리스트에서 삭제`);
   button.addEventListener("click", async () => {
-    if (!window.confirm(`'${track.title}' 노래를 삭제할까요?\n\n지금 재생과 모든 플레이리스트에서 빠져요.\n실수로 지웠으면 「음원 라이브러리」에서 되살릴 수 있어요.`)) return;
+    if (!window.confirm(`'${track.title}' 노래를 삭제할까요?\n\n지금 재생과 모든 플레이리스트에서 빠져요.\n실수로 지웠으면 「음원 라이브러리」에서 다시 넣을 수 있어요.`)) return;
     button.disabled = true;
     try {
       render(await request(`/api/player/queue/${encodeURIComponent(track.id)}`, { method: "DELETE" }));
@@ -547,7 +547,8 @@ function matchesReviewFilter(item, filter) {
   if (filter === "needs_media") {
     return item.status === "APPROVED" && item.media_status !== "READY" && !isDownloading(item);
   }
-  if (filter === "done") return item.status === "REJECTED" || item.media_status === "READY";
+  if (filter === "removed") return item.taken_off;
+  if (filter === "done") return !item.taken_off && (item.status === "REJECTED" || item.media_status === "READY");
   return true;
 }
 
@@ -558,6 +559,7 @@ function updateReviewFilterCounts() {
     downloading: "음원 받는 중",
     needs_media: "음원 등록 대기",
     done: "완료·반려",
+    removed: "빠진 노래",
   };
   const actionNeededCount = reviewItems.filter(
     (item) => matchesReviewFilter(item, "pending") || matchesReviewFilter(item, "needs_media"),
@@ -637,8 +639,11 @@ function renderReviewList(items = reviewItems) {
     body.append(linkLine);
 
     if (item.comment) body.append(makeNote("chat-quote-fill", item.comment));
-    if (item.taken_off) body.append(makeNote("info-circle", item.reject_reason));
-    else if (item.reject_reason) body.append(makeNote("x-octagon-fill", `반려 사유 · ${item.reject_reason}`, "danger"));
+    if (item.taken_off) {
+      row.classList.add("removed-song");
+      row.append(makeRestoreButton(item));
+      body.append(makeNote("info-circle", item.reject_reason));
+    } else if (item.reject_reason) body.append(makeNote("x-octagon-fill", `반려 사유 · ${item.reject_reason}`, "danger"));
 
     if (item.status === "PENDING") {
       const approve = makeButton("btn btn-sm btn-success", "check-lg", "승인");
@@ -989,13 +994,21 @@ function trackPlayButton(title, onPlay) {
 }
 
 function makeRestoreButton(item) {
-  const button = makeButton("btn btn-sm btn-outline-light", "arrow-counterclockwise", "되살리기");
+  const button = makeButton(
+    "btn btn-sm btn-outline-light", "arrow-counterclockwise", "다시 넣기",
+    `'${item.title}' 다시 넣기`,
+  );
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
-      await request(`/api/media/${item.track_id}/restore`, { method: "POST" });
-      showNotice(`'${item.title}' 노래를 되살렸어요. 플레이리스트에는 다시 담아 주세요.`);
-      await Promise.all([loadMediaLibrary(), reloadPlaylistsKeepingEdits()]);
+      const result = await request(`/api/media/${item.track_id}/reinstate`, { method: "POST" });
+      await Promise.all([loadReviewList(), loadMediaLibrary(), reloadPlaylistsKeepingEdits(), refreshPlayer()]);
+      if (result.media_status !== "READY") {
+        showNotice(`'${item.title}' 신청을 복구했어요. ‘음원 등록 대기’에서 파일을 등록해 주세요.`);
+      } else {
+        const details = placedMessage(result);
+        showNotice(`'${item.title}' 노래를 다시 넣었어요.${details || " 음원 라이브러리에서 사용할 수 있어요."}`);
+      }
     } catch (error) {
       showError(error);
       button.disabled = false;
@@ -1004,17 +1017,32 @@ function makeRestoreButton(item) {
   return button;
 }
 
+const libraryRemoved = document.querySelector("#library-removed");
+libraryRemoved.addEventListener("click", () => {
+  const active = libraryRemoved.getAttribute("aria-pressed") !== "true";
+  libraryRemoved.setAttribute("aria-pressed", String(active));
+  renderMediaLibrary();
+});
+
 function renderMediaLibrary() {
-  const items = mediaItems || [];
-  const count = items.filter(playable).length;
-  document.querySelector("#library-count").textContent = `재생 가능한 음원 ${count}곡 · 전체 ${items.length}곡`;
-  for (const button of elements.libraryButtons) button.disabled = startingQueue || !count;
+  const library = mediaItems || [];
+  const removed = library.filter((item) => item.status === "BLOCKED");
+  const onlyRemoved = libraryRemoved.getAttribute("aria-pressed") === "true";
+  const items = onlyRemoved ? removed : library;
+  libraryRemoved.textContent = onlyRemoved ? "전체 목록 보기" : `빠진 노래만 보기 ${removed.length}`;
+  const count = library.filter(playable).length;
+  document.querySelector("#library-count").textContent = `재생 가능한 음원 ${count}곡 · 전체 ${library.length}곡`;
+  for (const button of elements.libraryButtons) {
+    button.disabled = startingQueue || !count;
+    button.hidden = onlyRemoved;
+  }
   if (!items.length) {
-    elements.mediaLibraryList.replaceChildren(makeEmpty("collection-play", "아직 관리 중인 음원이 없어요."));
+    elements.mediaLibraryList.replaceChildren(makeEmpty("collection-play", onlyRemoved ? "목록에서 빠진 노래가 없어요." : "아직 관리 중인 음원이 없어요."));
     return;
   }
   elements.mediaLibraryList.replaceChildren(...items.map((item, index) => {
     const row = makeRow();
+    if (item.status === "BLOCKED") row.classList.add("removed-song");
     const rights = item.rights_note ? makeText("p", "item-meta mb-0 mt-1 text-truncate", `권리 확인 · ${item.rights_note}`) : null;
     const file = makeText(
       "span",
@@ -1942,6 +1970,7 @@ const historyLabels = {
   "player.sound_reconnected": "소리가 멈춰서 스피커를 다시 연결했어요",
   "player.vote_skip": "학생 스킵 투표로 다음 곡 재생",
   "player.song_deleted": "관리자가 노래를 삭제했어요",
+  "player.song_reinstated": "관리자가 빠진 노래를 다시 넣었어요",
   "player.song_disliked": "아쉬워요가 많이 모여서 노래를 삭제했어요",
   "player.song_taken_out": "관리자가 이번 대기열에서 노래를 뺐어요",
   "player.song_withdrawn": "신청한 사람이 노래를 뺐어요",

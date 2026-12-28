@@ -549,10 +549,12 @@ async def list_all_song_requests(user: AdminUser, db: DatabaseSession):
     counts = dislike_counts(db)
     responses = []
     for track_id, group in grouped.items():
-        representative = next(
-            (item for item in group if item.status == RequestStatus.PENDING),
-            group[0],
-        )
+        # Keep an unrelated manual rejection from hiding a removed or active request.
+        representative = min(group, key=lambda item: (
+            item.status != RequestStatus.PENDING,
+            item.status != RequestStatus.APPROVED,
+            item.reviewed_by is not None,
+        ))
         response = admin_response_from_model(
             representative, group, likers.get(track_id, set())
         )

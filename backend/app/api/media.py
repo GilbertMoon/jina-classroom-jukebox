@@ -24,8 +24,9 @@ from backend.app.config import (
     is_ytdlp_enabled,
 )
 from backend.app.models import ControlAuditLog, SongRequest, Track
-from backend.app.models.entities import MediaStatus, RequestStatus
-from backend.app.services.auto_playlist import place_ready_track
+from backend.app.models.entities import MediaStatus, RequestStatus, utc_now
+from backend.app.services.auto_playlist import append_to_auto_playlist, place_ready_track
+from backend.app.services.emergency import playback_lock
 from backend.app.services.media import (
     MediaAnalyzerUnavailable,
     MediaProcessingError,
@@ -165,6 +166,66 @@ def restore_deleted_song(track_id: UUID, user: AdminUserWithCsrf, db: DatabaseSe
         )
     )
     db.commit()
+
+
+class ReinstatedSong(BaseModel):
+    media_status: MediaStatus
+    restored_requests: int
+    playlist_name: str | None = None
+    in_request_line: bool = False
+
+
+@router.post("/{track_id}/reinstate")
+def reinstate_song(track_id: UUID, user: AdminUserWithCsrf, db: DatabaseSession) -> ReinstatedSong:
+    """Restore removed songs without approving a new submission or a manual rejection."""
+    with playback_lock:
+        track = db.get(Track, track_id, with_for_update=True, populate_existing=True)
+        if track is None:
+            raise HTTPException(404, "곡을 찾을 수 없습니다.")
+        requests = db.scalars(
+            select(SongRequest).where(SongRequest.track_id == track_id).with_for_update()
+        ).all()
+        if any(item.status == RequestStatus.PENDING for item in requests):
+            raise HTTPException(409, "새 신청이 있어요. 신청곡 승인에서 검토해 주세요.")
+        if any(item.status == RequestStatus.APPROVED for item in requests):
+            raise HTTPException(409, "이미 승인된 신청곡입니다.")
+        removed = [
+            item for item in requests
+            if item.status == RequestStatus.REJECTED and item.reviewed_by is None
+        ]
+        if not removed and track.media_status != MediaStatus.BLOCKED:
+            raise HTTPException(409, "이미 복구했거나 목록에서 빠진 곡이 아닙니다.")
+        if track.media_status == MediaStatus.PROCESSING:
+            raise HTTPException(409, "음원 처리 중입니다. 잠시 뒤 다시 시도해 주세요.")
+        if not track.media_path and not removed:
+            raise HTTPException(409, "복구할 음원이 없습니다.")
+
+        reviewed_at = utc_now()
+        for item in removed:
+            item.status = RequestStatus.APPROVED
+            item.reviewed_at = reviewed_at
+            item.reviewed_by = user.id
+            item.reject_reason = None
+        track.media_status = MediaStatus.READY if track.media_path else MediaStatus.PENDING_ACQUISITION
+        if track.media_path:
+            track.media_error = None
+        db.add(ControlAuditLog(
+            admin_id=user.id,
+            action="player.song_reinstated",
+            payload={"track_id": str(track_id), "request_ids": [str(item.id) for item in removed]},
+        ))
+        db.commit()
+
+        result = ReinstatedSong(media_status=track.media_status, restored_requests=len(removed))
+        if track.media_status == MediaStatus.READY:
+            if removed:
+                placed = place_ready_track(db, track_id, user.id)
+                result.playlist_name = placed.playlist_name
+                result.in_request_line = placed.in_request_line
+            else:
+                # Direct uploads have no student request to put in the priority line.
+                result.playlist_name = append_to_auto_playlist(db, track_id, user.id)
+        return result
 
 
 def hash_and_size(path: Path) -> tuple[str, int]:

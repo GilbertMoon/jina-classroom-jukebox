@@ -1256,7 +1256,18 @@ section[id] { scroll-margin-top: 1rem; }
 #current-queue.is-shuffled .track-rank { display: none; }
 .queue-next, .library-start, .track-play, #playlist-shuffle-button { color: #bfb4ff; }
 .queue-next { flex-shrink: 0; font-size: 0.78rem; font-weight: 600; }
-.library-actions { margin: 0 0 1.3rem; }
+.library-actions { flex-wrap: wrap; margin: 0 0 1.3rem; }
+#library-removed { margin-left: auto; }
+@media (max-width: 575.98px) {
+  .track-row.removed-song {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: 0.3rem;
+  }
+  .removed-song .cover { grid-row: 1 / 3; }
+  .removed-song .status-pill { grid-column: 2; justify-self: start; }
+  .removed-song .btn { grid-column: 3; grid-row: 1 / 3; }
+}
 .play-slot, .track-play { flex: 0 0 2.25rem; }
 .playlist-more { position: relative; }
 .playlist-more summary { list-style: none; }
