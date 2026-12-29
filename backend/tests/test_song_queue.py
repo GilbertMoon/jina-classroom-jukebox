@@ -247,6 +247,40 @@ def test_new_request_waits_behind_the_current_song() -> None:
     assert in_order == ["A", "B", "C", "New 1", "New 2", "D"]
 
 
+def test_students_can_see_but_not_change_the_queue() -> None:
+    songs = add_playlist(["A", "B"])
+    extra = add_playlist(["New"], name="Other", is_active=False)
+
+    async def scenario():
+        async with as_admin() as admin:
+            await admin.post(f"/api/playlists/{songs['playlist']}/play?track_id={songs['A']}")
+            line_up_request(extra["New"], join=True)
+            for_admin = (await admin.get("/api/player/queue")).json()
+        async with as_student() as student:
+            page = await student.get("/student")
+            seen = await student.get("/api/player/queue")
+            url = f"/api/player/queue/{extra['New']}"
+            changes = [await student.delete(url), await student.post(f"{url}/take-out")]
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as visitor:
+            unknown = await visitor.get("/api/player/queue")
+        return for_admin, page.text, seen, changes, unknown
+
+    for_admin, page, seen, changes, unknown = asyncio.run(scenario())
+    assert seen.status_code == 200
+    assert seen.json() == for_admin
+    assert [item["title"] for item in seen.json()["items"]] == ["A", "New", "B"]
+    # 신청한 사람이나 아쉬워요 개수는 목록에 없음
+    assert set(seen.json()["items"][0]) == {
+        "id", "request_priority", "title", "artist", "duration_seconds", "youtube_video_id",
+    }
+    assert [response.status_code for response in changes] == [403, 403]
+    assert unknown.status_code == 401
+    assert queue_titles() == ["A", "New", "B"]
+    assert 'data-student-panel="queue"' in page
+
+
 def test_waiting_requests_survive_another_queue_and_a_picked_song() -> None:
     songs = add_playlist(["A", "B"])
     extra = add_playlist(["New 1", "New 2"], name="Other", is_active=False)

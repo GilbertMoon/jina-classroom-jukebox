@@ -339,7 +339,8 @@ def vote_to_skip(request: SkipVoteRequest, user: UserWithCsrf, db: DatabaseSessi
 
 
 @router.get("/queue")
-def read_queue(user: AdminUser, db: DatabaseSession):
+def read_queue(user: CurrentUser, db: DatabaseSession):
+    """Songs in the current queue. Students can look, only administrators can change it."""
     with playback_lock:
         tracks = run_player_command(player.queue)
         name = player.queue_name

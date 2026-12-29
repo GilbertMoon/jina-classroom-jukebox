@@ -91,7 +91,7 @@ async function apiRequest(url, options = {}) {
   return payload;
 }
 
-/* ---------- 탭 (인기 신청곡 · 내 신청 · Wish List) ---------- */
+/* ---------- 탭 (인기 신청곡 · 재생 목록 · 내 신청 · Wish List) ---------- */
 
 const tabButtons = [...document.querySelectorAll("[data-student-tab]")];
 
@@ -112,8 +112,10 @@ function showTab(name) {
 }
 
 tabButtons.forEach((button) => {
-  button.addEventListener("click", () => {
+  button.addEventListener("click", async () => {
     showTab(button.dataset.studentTab);
+    // 재생 목록은 이때 읽으므로, 다 그린 뒤에 아래에서 목록 위치로 옮김
+    if (button.dataset.studentTab === "queue") await loadNowPlaying();
     // 휴대폰 아래 탭은 목록이 화면 밖에 있을 수 있어 목록 위치로 옮겨 줌
     if (button.closest(".bottom-tabbar")) {
       document.querySelector(`[data-student-panel="${button.dataset.studentTab}"]`)
@@ -471,6 +473,82 @@ function renderNowReactions(reactions, title) {
   if (reactions) communityReactions.get(reactions.track_id)?.update(reactions);
 }
 
+/* 지금 재생 목록: 보기만 하고, 탭을 열어 둔 동안에만 읽음 */
+const queueList = document.querySelector("#queue-list");
+let queueItems = [];
+let queueVersion = null;
+let queueShown = null;
+
+function showQueueNote(icon, message) {
+  if (queueShown === message) return;
+  queueShown = message;
+  queueList.replaceChildren(makeEmpty(icon, message));
+}
+
+/* 나올 순서대로 나눔. 랜덤 재생이면 바로 다음 곡까지만 순서를 알 수 있음 */
+function queueOrder(items, state) {
+  const all = items.map((_, index) => index);
+  const requests = all
+    .filter((index) => index !== state.current_index && items[index].request_priority > 0)
+    .sort((a, b) => items[b].request_priority - items[a].request_priority);
+  if (!state.shuffle) {
+    const again = state.repeat_mode === "all" ? all.slice(0, state.current_index) : [];
+    return { requests, inOrder: [...all.slice(state.current_index), ...again], random: [] };
+  }
+  const inOrder = [...new Set([state.current_index, ...requests, state.next_index])]
+    .filter((index) => items[index]);
+  return { requests, inOrder, random: all.filter((index) => !inOrder.includes(index)) };
+}
+
+function renderQueue(items, state) {
+  const { requests, inOrder, random } = queueOrder(items, state);
+  const makeQueueRow = (index) => {
+    const item = items[index];
+    const row = document.createElement("div");
+    row.className = "track-row";
+    row.append(makeCover(item.title, item.youtube_video_id, "sm"), makeTrackMain(item.title, item.artist));
+    if (index === state.current_index) {
+      row.setAttribute("aria-current", "true");
+      row.append(makeText("span", "queue-next", state.playback_state === "playing" ? "재생 중" : "잠깐 멈춤"));
+    }
+    if (requests.includes(index)) {
+      row.append(makeText("span", "queue-request", `신청곡 ${requests.indexOf(index) + 1}`));
+    }
+    if (index === state.next_index) {
+      row.append(makeText("span", "queue-next", index === state.current_index ? "한 번 더" : "다음 곡"));
+    }
+    row.append(makeText("span", "track-meta", item.duration_seconds ? formatTime(item.duration_seconds) : ""));
+    return row;
+  };
+  queueList.replaceChildren(
+    ...inOrder.map(makeQueueRow),
+    ...(random.length ? [makeText("p", "queue-divider", "그다음은 아래 노래가 랜덤으로 나와요")] : []),
+    ...random.map(makeQueueRow),
+  );
+}
+
+async function updateQueue(state, active, turn) {
+  if (queueList.closest("[data-student-panel]").hidden) return;
+  if (!active || !state.queue_length) {
+    showQueueNote("music-note-list", "지금은 나오는 노래가 없어요. 노래가 시작되면 여기에 보여요.");
+    return;
+  }
+  const version = `${state.backend}:${state.queue_version}:${state.queue_length}`;
+  if (queueVersion !== version) {
+    const { items } = await apiRequest("/api/player/queue");
+    if (turn < statusShown) return;
+    queueItems = items;
+    queueVersion = version;
+    queueShown = null;
+  }
+  const shown = [
+    version, state.current_index, state.next_index, state.playback_state, state.shuffle, state.repeat_mode,
+  ].join(":");
+  if (queueShown === shown) return;
+  queueShown = shown;
+  renderQueue(queueItems, state);
+}
+
 /* 늦게 도착한 옛 상태가 새 화면을 덮지 않게, 물어본 순서를 세어 둠 */
 let statusAsked = 0;
 let statusShown = 0;
@@ -493,7 +571,10 @@ async function loadNowPlaying() {
     miniPlayer.classList.toggle("d-none", !active);
     document.body.classList.toggle("has-mini-player", Boolean(active));
     document.body.classList.toggle("is-playing", state.playback_state === "playing");
-    if (!active) return;
+    const queueReady = updateQueue(state, active, turn).catch(() => {
+      showQueueNote("wifi-off", "재생 목록을 불러오지 못했어요. 잠시 뒤 다시 불러올게요.");
+    });
+    if (!active) return queueReady;
     renderSkipVote(state.skip_vote, state.playback_state === "playing");
     renderNowReactions(state.reactions, track.title);
     miniPlayer.querySelector('[data-bind="state"]').textContent = playStateLabels[state.playback_state];
@@ -508,10 +589,12 @@ async function loadNowPlaying() {
       ? Math.min(100, (state.progress_seconds / track.duration_seconds) * 100)
       : 0;
     miniPlayer.querySelector('[data-bind="progress"]').style.width = `${progress}%`;
+    await queueReady;
   } catch {
     if (turn < statusShown) return;
     miniPlayer.classList.add("d-none");
     document.body.classList.remove("has-mini-player");
+    showQueueNote("wifi-off", "재생 목록을 불러오지 못했어요. 잠시 뒤 다시 불러올게요.");
   }
 }
 
