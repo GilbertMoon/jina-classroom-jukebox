@@ -258,6 +258,7 @@ async def create_song_request(
         notify_song_request,
         f"{song_request.id}|{song_request.created_at.isoformat()}",
         track.title,
+        user.name,
         needs_download=(
             is_ytdlp_enabled()
             and track.source_url is not None

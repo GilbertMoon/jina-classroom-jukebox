@@ -21,6 +21,12 @@ router = APIRouter(prefix="/api/slack", tags=["Slack"])
 logger = logging.getLogger(__name__)
 
 
+def approval_message(song: SongRequest, status: str) -> str:
+    return (
+        f"{song.track.title[:300]}\n신청한 사람: {song.requester.name}\n승인 완료 · {status}"
+    )
+
+
 def approval_result(song: SongRequest) -> str:
     track = song.track
     if track.media_status == MediaStatus.READY:
@@ -31,7 +37,7 @@ def approval_result(song: SongRequest) -> str:
         status = "음원 다운로드 실패 · 관리자 페이지에서 확인해 주세요."
     else:
         status = "음원 등록 대기 중"
-    return f"{track.title[:300]} · 승인 완료 · {status}"
+    return approval_message(song, status)
 
 
 async def approve_in_background(
@@ -55,7 +61,9 @@ async def approve_in_background(
         else:
             if review.media_status == MediaStatus.PROCESSING and tasks.tasks:
                 await update_approval_message(
-                    channel, message_ts, f"{review.title[:300]} · 승인 완료 · 음원 다운로드 중"
+                    channel,
+                    message_ts,
+                    approval_message(db.get(SongRequest, request_id), "음원 다운로드 중"),
                 )
 
         # Re-read after the normal web review tasks, including on duplicate clicks.

@@ -65,6 +65,7 @@ def test_slack_song_approval(monkeypatch, isolated_database):
             assert method == "chat.postMessage"
             assert message["channel"] == "C_TEST"
             assert "student@example.com" not in json.dumps(message)
+            assert message["blocks"][0]["text"]["text"].endswith("\n신청한 사람: Student")
             action = message["blocks"][1]["elements"][0]
             assert action["text"]["text"] == "승인 및 다운로드"
             payload = {
@@ -116,6 +117,7 @@ def test_slack_song_approval(monkeypatch, isolated_database):
             assert [method for method, _ in messages] == ["chat.postMessage", "chat.update", "chat.update", "chat.update"]
             assert "승인 완료 · 음원 다운로드 중" in messages[1][1]["text"]
             assert "음원 준비 완료" in messages[2][1]["text"]
+            assert all("신청한 사람: Student\n" in message["text"] for _, message in messages[1:])
             assert messages[2] == messages[3]
             assert followups == [(track_id, admin_id)]
 
@@ -127,10 +129,10 @@ def test_slack_approval_only_and_failed_status(monkeypatch):
     for key in ("SIGNING_SECRET", "CHANNEL_ID", "TEAM_ID", "APPROVER_USER_ID", "APPROVER_ADMIN_ID"):
         monkeypatch.setenv("SLACK_" + key, "configured")
     monkeypatch.setattr(slack, "send_slack_message", lambda method, message: messages.append(message))
-    slack.notify_song_request("sample", "테스트", needs_download=False)
+    slack.notify_song_request("sample", "테스트", "김민지", needs_download=False)
     assert messages[0]["blocks"][1]["elements"][0]["text"]["text"] == "승인"
     track = Track(title="테스트", media_status=MediaStatus.PENDING_ACQUISITION)
-    song = SongRequest(track=track)
+    song = SongRequest(track=track, requester=User(name="김민지"))
     assert "등록 대기" in slack_api.approval_result(song)
     track.media_error = "internal details"
     result = slack_api.approval_result(song)
