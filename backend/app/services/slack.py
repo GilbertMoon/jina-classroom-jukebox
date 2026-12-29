@@ -25,13 +25,19 @@ def send_slack_message(method: str, payload: dict) -> None:
         logger.warning("Slack request failed: %s", method)
 
 
-def notify_song_request(action_value: str, title: str, *, needs_download: bool = False) -> None:
+def notify_song_request(
+    action_value: str, title: str, requester_name: str, *, needs_download: bool = False
+) -> None:
     channel = os.getenv("SLACK_CHANNEL_ID")
     if not channel:
         return
-    blocks = [
-        {"type": "section", "text": {"type": "plain_text", "text": f"새 신청곡 · {title[:300]}"}}
-    ]
+    blocks = [{
+        "type": "section",
+        "text": {
+            "type": "plain_text",
+            "text": f"새 신청곡 · {title[:300]}\n신청한 사람: {requester_name}",
+        },
+    }]
     if all(os.getenv(key) for key in ("SLACK_SIGNING_SECRET", "SLACK_TEAM_ID", "SLACK_APPROVER_USER_ID", "SLACK_APPROVER_ADMIN_ID")):
         blocks.append({
             "type": "actions",
