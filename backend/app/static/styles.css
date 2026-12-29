@@ -1072,11 +1072,53 @@ section[id] { scroll-margin-top: 1rem; }
 
 .player-side .form-range { max-width: 8rem; }
 
-#volume-value {
+.volume-number {
+  align-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
   color: var(--text-muted);
-  font-size: 0.75rem;
+  cursor: text;
+  display: flex;
+  flex-shrink: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  justify-content: center;
+  padding: 0.22rem 0;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  width: 3.5rem;
+}
+
+.volume-number:hover { border-color: var(--text-faint); }
+
+.volume-number:focus-within {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 0.2rem rgba(139, 124, 255, 0.18);
+}
+
+.volume-number input {
+  appearance: textfield;
+  background: none;
+  border: 0;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
-  min-width: 2.2rem;
+  font-weight: inherit;
+  outline: 0;
+  padding: 0;
+  text-align: center;
+  width: 1.7rem;
+}
+
+/* 적은 글자만큼만 자리를 차지해서 숫자와 %가 함께 가운데에 옴 */
+@supports (field-sizing: content) {
+  .volume-number input { field-sizing: content; max-width: 2.2rem; min-width: 0.5rem; width: auto; }
+}
+
+.volume-number input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+
+/* 아이폰 · 아이패드는 글자가 16px보다 작은 칸을 누르면 화면을 확대함 */
+@media (pointer: coarse) {
+  .volume-number input { font-size: 1rem; font-weight: 500; }
 }
 
 .eq {
@@ -2392,8 +2434,8 @@ section[id] { scroll-margin-top: 1rem; }
 }
 
 @media (max-width: 575.98px) {
-  .player-side .form-range { width: 5.5rem; }
-  #volume-value { display: none; }
+  .player-side .form-range { width: 4rem; }
+  .player-now .track-sub { display: none; }
   .now-hero-controls { justify-content: space-between; gap: 0; width: 100%; }
   .now-hero { gap: 1rem; padding: 1.2rem; }
   .now-hero-controls .play-btn { height: 3rem; width: 3rem; }
