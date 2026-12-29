@@ -490,7 +490,7 @@ function renderPendingUsers(users) {
       setBusy(true);
       try {
         await request("/api/users/" + user.id + "/approve", { method: "POST" });
-        await loadPendingUsers();
+        await Promise.all([loadPendingUsers(), loadStudents()]);
       } catch (error) {
         showError(error);
         setBusy(false);
@@ -529,6 +529,109 @@ async function loadPendingUsers() {
     showError(error);
   }
 }
+
+/* ---------- 학생 비밀번호 초기화 ---------- */
+
+const studentSearch = document.querySelector("#student-search");
+const studentList = document.querySelector("#student-list");
+const resetDialog = document.querySelector("#reset-dialog");
+const resetValue = document.querySelector("#reset-value");
+const resetHeading = document.querySelector("#reset-heading");
+const resetDescription = document.querySelector("#reset-description");
+const issueReset = document.querySelector("#issue-reset");
+const closeReset = document.querySelector("#close-reset");
+const copyReset = document.querySelector("#copy-reset");
+let students = [];
+let resetTarget = null;
+let resetTimer = null;
+
+function renderStudents() {
+  const query = studentSearch.value.trim().toLowerCase();
+  const matches = students.filter((user) => (user.name + " " + user.email).toLowerCase().includes(query));
+  if (!matches.length) {
+    studentList.replaceChildren(makeEmpty("person", query ? "일치하는 학생이 없어요." : "승인된 학생이 없어요."));
+    return;
+  }
+  studentList.replaceChildren(...matches.map((user) => {
+    const row = makeRow();
+    const button = makeButton("btn btn-sm btn-outline-light", "key", "비밀번호 초기화");
+    button.setAttribute("aria-label", user.name + " 비밀번호 초기화");
+    button.addEventListener("click", () => {
+      resetTarget = user.id;
+      resetHeading.textContent = "비밀번호를 초기화할까요?";
+      document.querySelector("#reset-target").textContent = user.name + " · " + user.email;
+      resetDescription.textContent = "이 학생의 모든 기기에서 로그인이 풀리고 기존 비밀번호와 이전 코드를 쓸 수 없게 됩니다. 본인을 확인한 뒤 발급해 주세요.";
+      issueReset.hidden = false;
+      copyReset.hidden = true;
+      closeReset.textContent = "취소";
+      resetDialog.showModal();
+    });
+    row.append(makeAvatar(user.name), makeTrackMain(user.name, user.email), button);
+    return row;
+  }));
+}
+
+async function loadStudents() {
+  try {
+    students = await request("/api/users/students", { silent: true });
+    renderStudents();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+studentSearch.addEventListener("input", renderStudents);
+closeReset.addEventListener("click", dismissReset);
+resetDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  if (!issueReset.disabled) dismissReset();
+});
+function dismissReset() {
+  clearTimeout(resetTimer);
+  resetValue.value = "";
+  document.querySelector("#issued-code").hidden = true;
+  copyReset.hidden = true;
+  resetTarget = null;
+  resetDialog.close();
+}
+window.addEventListener("pagehide", dismissReset);
+
+issueReset.addEventListener("click", async () => {
+  if (!resetTarget || issueReset.disabled) return;
+  issueReset.disabled = closeReset.disabled = true;
+  try {
+    const result = await request("/api/users/" + resetTarget + "/password-reset", { method: "POST" });
+    if (!resetDialog.open) return;
+    resetHeading.textContent = "일회용 코드를 발급했어요";
+    resetDescription.textContent = "학생에게 개인적으로 전달해 주세요. 로그인 화면의 ‘비밀번호를 잊으셨나요?’에서 새 비밀번호를 정할 수 있어요. 이 창을 닫으면 코드를 다시 볼 수 없어요.";
+    resetValue.value = result.code;
+    document.querySelector("#issued-code").hidden = false;
+    const expiry = new Date(result.expires_at);
+    document.querySelector("#reset-expiry").textContent =
+      expiry.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) + "까지 유효 · 15분 이내 한 번만 사용";
+    issueReset.hidden = true;
+    closeReset.textContent = "닫기";
+    copyReset.hidden = false;
+    copyReset.textContent = "코드 복사";
+    copyReset.focus();
+    resetTimer = setTimeout(dismissReset, 15 * 60 * 1000);
+  } catch (error) {
+    dismissReset();
+    showError(error);
+  } finally {
+    issueReset.disabled = closeReset.disabled = false;
+  }
+});
+
+copyReset.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(resetValue.value);
+    copyReset.textContent = "복사 완료";
+  } catch {
+    resetValue.select();
+    copyReset.textContent = "직접 복사해 주세요";
+  }
+});
 
 /* ---------- 신청곡 승인 ---------- */
 
@@ -1950,7 +2053,10 @@ elements.logoutButton.addEventListener("click", async () => {
 
 elements.reviewRefreshButton.addEventListener("click", loadReviewList);
 elements.mediaRefreshButton.addEventListener("click", loadMediaLibrary);
-elements.userRefreshButton.addEventListener("click", loadPendingUsers);
+elements.userRefreshButton.addEventListener("click", () => {
+  loadPendingUsers();
+  loadStudents();
+});
 
 async function refreshPlayer() {
   try {
@@ -2174,6 +2280,7 @@ function activateTab(tabName, { updateHash = true } = {}) {
   });
 
   elements.appMain.style.setProperty("--page-glow", tabGlows[validTab]);
+  if (validTab === "users") loadStudents();
 
   if (validTab === "playback" && lastPlayerState && queueSnapshot) {
     queueDisplayKey = "";

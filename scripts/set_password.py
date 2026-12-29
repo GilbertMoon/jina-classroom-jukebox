@@ -35,11 +35,14 @@ def main() -> int:
         return 1
 
     with SessionLocal() as session:
-        user = session.scalar(select(User).where(func.lower(User.email) == email))
+        user = session.scalar(select(User).where(func.lower(User.email) == email).with_for_update())
         if user is None:
             print(f"계정을 찾을 수 없습니다: {email}", file=sys.stderr)
             return 1
         user.password_hash = hash_password(password)
+        user.reset_code_digest = None
+        user.reset_expires_at = None
+        user.session_version += 1
         user.is_active = True
         session.commit()
     print(f"{email} 계정의 비밀번호를 변경했습니다.")

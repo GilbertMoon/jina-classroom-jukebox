@@ -13,20 +13,28 @@ from backend.app.models.entities import UserRole
 DatabaseSession = Annotated[Session, Depends(get_db)]
 
 
-def get_current_user(request: Request, db: DatabaseSession) -> User:
+def get_optional_session_user(request: Request, db: Session) -> User | None:
     user_id = request.session.get("user_id")
     if not user_id:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="로그인이 필요합니다.")
-
+        return None
     try:
         parsed_user_id = UUID(user_id)
     except (TypeError, ValueError):
         request.session.clear()
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="로그인이 필요합니다.")
-
+        return None
     user = db.get(User, parsed_user_id)
-    if user is None or not user.is_active:
+    if (
+        user is None or not user.is_active
+        or request.session.get("session_version", 0) != user.session_version
+    ):
         request.session.clear()
+        return None
+    return user
+
+
+def get_current_user(request: Request, db: DatabaseSession) -> User:
+    user = get_optional_session_user(request, db)
+    if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="로그인이 필요합니다.")
     return user
 
