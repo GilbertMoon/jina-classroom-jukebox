@@ -10,7 +10,7 @@
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261224-47" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261229-3" rel="stylesheet">
   </head>
   {% set is_admin = user.role == "ADMIN" %}
   <body class="student-body{{ " is-admin" if is_admin }}">
@@ -80,6 +80,7 @@
       <!-- 탭 -->
       <nav class="seg-tabs mb-3" aria-label="목록 고르기" role="tablist">
         <button class="btn seg-tab is-active" type="button" role="tab" data-student-tab="chart" aria-selected="true"><i class="bi bi-fire" aria-hidden="true"></i><span>인기 신청곡</span></button>
+        <button class="btn seg-tab" type="button" role="tab" data-student-tab="queue" aria-selected="false"><i class="bi bi-collection-play" aria-hidden="true"></i><span>재생 목록</span></button>
         <button class="btn seg-tab" type="button" role="tab" data-student-tab="mine" aria-selected="false"><i class="bi bi-music-note-list" aria-hidden="true"></i><span>내 신청</span><span id="request-count" class="count-chip d-none" data-count="mine">0</span></button>
         <button class="btn seg-tab" type="button" role="tab" data-student-tab="wish" aria-selected="false"><i class="bi bi-bookmark-heart" aria-hidden="true"></i><span>Wish List</span><span id="wish-count" class="count-chip d-none" data-count="wish">0</span></button>
       </nav>
@@ -94,6 +95,12 @@
           <button id="community-refresh-button" class="btn btn-sm btn-ghost icon-btn flex-shrink-0" type="button" title="새로고침" aria-label="인기 신청곡 새로고침"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
         </div>
         <div id="community-list" class="track-list" aria-live="polite"></div>
+      </section>
+
+      <section class="student-panel" data-student-panel="queue" aria-labelledby="queue-heading" hidden>
+        <h2 id="queue-heading" class="h4 fw-bold mb-1">지금 재생 목록</h2>
+        <p class="small text-secondary mb-2">지금 교실에서 나오는 노래와 다음에 나올 노래예요. 노래가 바뀌면 저절로 바뀌어요.</p>
+        <div id="queue-list" class="track-list"></div>
       </section>
 
       <section class="student-panel" data-student-panel="mine" aria-labelledby="my-requests-heading" hidden>
@@ -164,12 +171,13 @@
 
     <nav class="bottom-tabbar" aria-label="목록 고르기">
       <button class="is-active" type="button" data-student-tab="chart"><i class="bi bi-fire" aria-hidden="true"></i>인기 신청곡</button>
+      <button type="button" data-student-tab="queue"><i class="bi bi-collection-play" aria-hidden="true"></i>재생 목록</button>
       <button type="button" data-student-tab="mine"><i class="bi bi-music-note-list" aria-hidden="true"></i><span>내 신청 <span class="count-chip d-none" data-count="mine">0</span></span></button>
       <button type="button" data-student-tab="wish"><i class="bi bi-bookmark-heart" aria-hidden="true"></i><span>Wish List <span class="count-chip d-none" data-count="wish">0</span></span></button>
     </nav>
 
     <script src="{{ url_for('static', path='/ui.js') }}?v=20261221-song" defer></script>
-    <script src="{{ url_for('static', path='/student.js') }}?v=20261224-48" defer></script>
+    <script src="{{ url_for('static', path='/student.js') }}?v=20261229-2" defer></script>
     <script src="{{ url_for('static', path='/youtube-panel.js') }}?v=20261224-9" defer></script>
   </body>
 </html>

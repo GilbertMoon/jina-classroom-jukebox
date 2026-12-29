@@ -1292,8 +1292,12 @@ section[id] { scroll-margin-top: 1rem; }
 #queue-position { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 #queue-count { color: var(--text-muted); font-size: 0.86rem; margin-left: 0.25rem; }
 #current-queue { max-height: 23rem; overflow-y: auto; scrollbar-width: thin; }
-#current-queue .track-row[aria-current] { background: var(--accent-soft); }
-#current-queue .track-row[aria-current] :is(.track-rank, .track-title) { color: #bdadff; }
+:is(#current-queue, #queue-list) .track-row[aria-current] { background: var(--accent-soft); }
+:is(#current-queue, #queue-list) .track-row[aria-current] :is(.track-rank, .track-title) { color: #bdadff; }
+/* 휴대폰에서는 노래 제목이 잘 보이게, 순서로 알 수 있는 것은 뺌 */
+@media (max-width: 575.98px) {
+  #queue-list :is(.track-meta, .queue-request + .queue-next) { display: none; }
+}
 #current-queue .track-meta { color: var(--text-muted); }
 #current-queue.is-shuffled .track-rank { display: none; }
 .queue-next, .library-start, .track-play, #playlist-shuffle-button { color: #bfb4ff; }
