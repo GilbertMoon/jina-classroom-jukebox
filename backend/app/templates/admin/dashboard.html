@@ -16,7 +16,7 @@
     >
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', path='/styles.css') }}?v=20261228-4" rel="stylesheet">
+    <link href="{{ url_for('static', path='/styles.css') }}?v=20261228-5" rel="stylesheet">
   </head>
   <body>
     {% macro transport(large=false) %}
@@ -342,6 +342,28 @@
             </div>
             <div id="pending-user-list" class="card-stack" aria-live="polite"></div>
           </section>
+          <section class="mt-5" aria-labelledby="password-heading">
+            <h2 id="password-heading">비밀번호 초기화</h2>
+            <p class="page-desc">본인을 확인한 뒤 승인된 학생에게만 일회용 코드를 전달해 주세요.</p>
+            <label class="visually-hidden" for="student-search">학생 이름 또는 이메일</label>
+            <input class="form-control mb-3" id="student-search" type="search" autocomplete="off" placeholder="학생 이름 또는 이메일 검색">
+            <div id="student-list" class="track-list" aria-live="polite"></div>
+            <dialog id="reset-dialog" class="panel" aria-labelledby="reset-heading">
+              <h3 id="reset-heading">비밀번호를 초기화할까요?</h3>
+              <p id="reset-target" class="fw-bold text-break"></p>
+              <p id="reset-description" class="text-secondary"></p>
+              <div id="issued-code" hidden>
+                <label for="reset-value" class="form-label">일회용 코드</label>
+                <input id="reset-value" class="form-control font-monospace text-center mb-2" readonly autocomplete="off">
+                <p id="reset-expiry" class="item-meta" role="status"></p>
+              </div>
+              <div class="d-flex justify-content-end gap-2 mt-4">
+                <button id="close-reset" class="btn btn-ghost" type="button" autofocus>취소</button>
+                <button id="issue-reset" class="btn btn-primary" type="button">초기화 및 코드 발급</button>
+                <button id="copy-reset" class="btn btn-primary" type="button" hidden>코드 복사</button>
+              </div>
+            </dialog>
+          </section>
         </div>
       </main>
     </div>
@@ -374,6 +396,6 @@
     </footer>
 
     <script src="{{ url_for('static', path='/ui.js') }}?v=20261221-song" defer></script>
-    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261228-2" defer></script>
+    <script src="{{ url_for('static', path='/dashboard.js') }}?v=20261228-3" defer></script>
   </body>
 </html>

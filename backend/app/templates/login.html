@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>로그인 · AX2 Classroom Jukebox</title>
+    <title>{{ '비밀번호 재설정' if reset else '로그인' }} · AX2 Classroom Jukebox</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎵</text></svg>">
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link
@@ -45,6 +45,24 @@
         <section class="login-card">
           <span class="brand-mark brand-mark-lg mb-4" aria-hidden="true"><i class="bi bi-music-note-beamed"></i></span>
           <p class="eyebrow mb-2">AX2 CLASSROOM</p>
+          {% if reset %}
+          <h1 class="mb-2">비밀번호 재설정</h1>
+          <p class="text-secondary mb-0" id="reset-help">관리자에게 본인 확인 후 일회용 코드를 받으세요. 코드는 발급 후 15분 동안 유효합니다.</p>
+          <div id="reset-alert" class="alert alert-danger d-none mt-3" role="alert"></div>
+          <form id="reset-form" class="mt-4" method="post">
+            <label class="form-label" for="reset-email">가입 이메일</label>
+            <input class="form-control mb-3" type="email" id="reset-email" autocomplete="username" maxlength="320" required>
+            <label class="form-label" for="reset-code">일회용 코드</label>
+            <input class="form-control mb-3 font-monospace" type="text" id="reset-code" autocomplete="one-time-code"
+              spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" maxlength="64" required>
+            <label class="form-label" for="new-password">새 비밀번호</label>
+            <input class="form-control mb-3" type="password" id="new-password" autocomplete="new-password" placeholder="8자 이상" minlength="8" maxlength="256" required>
+            <label class="form-label" for="confirm-password">새 비밀번호 확인</label>
+            <input class="form-control mb-4" type="password" id="confirm-password" autocomplete="new-password" minlength="8" maxlength="256" required>
+            <button class="btn btn-primary btn-lg w-100" type="submit">비밀번호 변경</button>
+          </form>
+          <p class="login-foot mb-0"><a id="back-to-login" href="/login">로그인으로 돌아가기</a></p>
+          {% else %}
           <h1 class="mb-2">AX2 Classroom Jukebox 로그인</h1>
           <p class="text-secondary mb-0">교실 음악 신청과 재생 관리를 시작하세요.</p>
 
@@ -60,10 +78,16 @@
             </div>
             <button id="login-button" class="btn btn-primary btn-lg w-100" type="submit">로그인</button>
           </form>
-          <p class="login-foot mb-0">처음 이용하시나요? <a href="/register">학생 회원가입</a></p>
+          <p class="login-foot mb-0"><a href="/reset-password">비밀번호를 잊으셨나요?</a></p>
+          <p class="login-foot mt-2 mb-0">처음 이용하시나요? <a href="/register">학생 회원가입</a></p>
+          {% endif %}
         </section>
       </main>
     </div>
+    {% if reset %}
+    <script src="{{ url_for('static', path='/reset-password.js') }}?v=1" defer></script>
+    {% else %}
     <script src="{{ url_for('static', path='/login.js') }}?v=20261215-2" defer></script>
+    {% endif %}
   </body>
 </html>

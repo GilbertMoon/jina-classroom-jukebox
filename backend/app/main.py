@@ -2,10 +2,10 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from uuid import UUID
-
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.exc import SQLAlchemyError
@@ -23,9 +23,9 @@ from backend.app.api.schedules import router as schedules_router
 from backend.app.api.tracks import router as tracks_router
 from backend.app.api.users import router as users_router
 from backend.app.api.wish_list import router as wish_list_router
+from backend.app.auth_dependencies import get_optional_session_user
 from backend.app.config import get_media_root
 from backend.app.database import SessionLocal, get_db
-from backend.app.models import User
 from backend.app.models.entities import UserRole
 from backend.app.services.media import (
     cleanup_stale_temp_files,
@@ -96,6 +96,16 @@ app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=APP_DIR / "templates")
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # FastAPI otherwise includes the rejected input in the response.
+    if request.url.path == "/api/auth/reset-password":
+        return JSONResponse(
+            {"detail": "이메일과 코드, 새 비밀번호(8~256자)를 확인해 주세요."}, status_code=422
+        )
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.get("/", tags=["service"])
 async def read_root() -> dict[str, str]:
     """Return a friendly message for people opening the server in a browser."""
@@ -106,22 +116,6 @@ async def read_root() -> dict[str, str]:
 async def health_live() -> dict[str, str]:
     """Report whether the web application process is alive."""
     return {"status": "ok"}
-
-
-def get_optional_session_user(request: Request, db: Session) -> User | None:
-    user_id = request.session.get("user_id")
-    if not user_id:
-        return None
-    try:
-        parsed_user_id = UUID(user_id)
-    except (TypeError, ValueError):
-        request.session.clear()
-        return None
-    user = db.get(User, parsed_user_id)
-    if user is None or not user.is_active:
-        request.session.clear()
-        return None
-    return user
 
 
 @app.get("/admin", response_class=HTMLResponse, tags=["admin"])
@@ -146,6 +140,13 @@ async def admin_dashboard(
 @app.get("/login", response_class=HTMLResponse, tags=["authentication"])
 async def login_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "login.html")
+
+
+@app.get("/reset-password", response_class=HTMLResponse, tags=["authentication"])
+async def reset_password_page(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request, "login.html", {"reset": True}, headers={"Cache-Control": "no-store"}
+    )
 
 
 @app.get("/register", response_class=HTMLResponse, tags=["authentication"])

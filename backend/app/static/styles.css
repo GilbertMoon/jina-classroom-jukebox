@@ -2423,3 +2423,22 @@ section[id] { scroll-margin-top: 1rem; }
     transition: none;
   }
 }
+
+
+/* 학생 관리 */
+#reset-dialog {
+  color: var(--text);
+  width: min(29rem, calc(100% - 2rem));
+  margin: auto;
+  padding: 1.5rem;
+}
+#reset-dialog::backdrop { background: rgb(0 0 0 / 68%); }
+#reset-dialog h3 { font-size: 1.22rem; margin-bottom: 1rem; }
+#reset-value { font-size: clamp(0.8rem, 3.6vw, 1rem); }
+#student-list .track-sub { white-space: normal; overflow-wrap: anywhere; }
+#student-list button { flex-shrink: 0; }
+@media (max-width: 420px) {
+  #student-list .avatar { display: none; }
+  #student-list .track-row { padding-inline: 0; }
+  #reset-dialog { padding: 1rem; }
+}
