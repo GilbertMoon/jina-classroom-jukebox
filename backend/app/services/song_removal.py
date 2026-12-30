@@ -53,13 +53,13 @@ def drop_song(
     track_id: UUID,
     *,
     reason: str,
-    admin_id: UUID | None = None,
     keep_pending: bool = False,
 ) -> Track:
     """Take a song out of every playlist and close its requests, without committing.
 
     The audio file stays, so an administrator can restore the song or approve a new
     request for it. With keep_pending, requests that still wait for a review stay open.
+    A closed request without a reviewer is shown as a removed song, not as a rejection.
     """
     track = db.get(Track, track_id, with_for_update=True, populate_existing=True)
     # Wait for an administrator who is saving one of these playlists right now.
@@ -78,7 +78,7 @@ def drop_song(
         .values(
             status=RequestStatus.REJECTED,
             reject_reason=reason,
-            reviewed_by=admin_id,
+            reviewed_by=None,
             reviewed_at=utc_now(),
         )
     )
@@ -94,7 +94,7 @@ def remove_song(
     db: Session, track_id: UUID, *, action: str, reason: str, admin_id: UUID | None = None
 ) -> None:
     """Drop one song and write it to the history. Call under playback_lock."""
-    track = drop_song(db, track_id, reason=reason, admin_id=admin_id)
+    track = drop_song(db, track_id, reason=reason)
     db.add(
         ControlAuditLog(
             admin_id=admin_id,
