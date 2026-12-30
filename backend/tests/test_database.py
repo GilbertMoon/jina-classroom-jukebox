@@ -7,8 +7,8 @@ from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.app.models import Base, Track, User
-from backend.app.models.entities import MediaStatus, UserRole
+from backend.app.models import Base, SongRequest, Track, User
+from backend.app.models.entities import MediaStatus, RequestStatus, UserRole
 from backend.app.seed import seed_demo_data
 
 
@@ -112,6 +112,41 @@ def test_initial_migration_upgrades_and_downgrades(
 
     command.downgrade(config, "base")
     assert inspect(engine).get_table_names() == ["alembic_version"]
+
+
+def test_songs_deleted_before_the_update_become_removed_songs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    url = f"sqlite+pysqlite:///{(tmp_path / 'removed.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    config = Config("alembic.ini")
+    command.upgrade(config, "0011_student_password_reset")
+    engine = create_engine(url)
+    reasons = ["관리자가 재생 목록에서 삭제했어요.", "수업에 맞지 않음"]
+    with Session(engine) as session:
+        admin = User(name="Admin", email="admin@example.com", role=UserRole.ADMIN)
+        for reason in reasons:
+            session.add(SongRequest(
+                requester=admin,
+                reviewer=admin,
+                track=Track(title=reason, media_status=MediaStatus.BLOCKED),
+                status=RequestStatus.REJECTED,
+                reject_reason=reason,
+            ))
+        session.commit()
+
+    command.upgrade(config, "head")
+    with Session(engine) as session:
+        deleted, rejected = (
+            session.scalar(select(SongRequest).join(Track, SongRequest.track).where(Track.title == title))
+            for title in reasons
+        )
+        assert deleted.reviewed_by is None
+        assert "새로 신청해 주세요" in deleted.reject_reason
+        # 관리자가 직접 적은 반려 사유는 그대로 둠
+        assert rejected.reviewed_by is not None
+        assert rejected.reject_reason == reasons[1]
+    engine.dispose()
 
 
 @pytest.mark.filterwarnings("error::sqlalchemy.exc.SAWarning")

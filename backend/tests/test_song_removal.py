@@ -99,9 +99,9 @@ def test_admin_deletes_the_playing_song_and_restores_it() -> None:
     assert deleted.json()["current_track"]["title"] == "B"
     assert again.status_code == 404
     assert left == (["B", "C"], ["B", "C"])
-    assert (mine["status"], mine["reject_reason"]) == (
-        "REJECTED", "관리자가 재생 목록에서 삭제했어요."
-    )
+    # 학생에게는 반려가 아니라 빠진 노래로 보임
+    assert (mine["status"], mine["taken_off"]) == ("REJECTED", True)
+    assert "새로 신청해 주세요" in mine["reject_reason"]
     assert shown == []
     assert sorted(without_a) == ["B", "C"]
     assert "player.song_deleted" in [row["action"] for row in history["controls"]]

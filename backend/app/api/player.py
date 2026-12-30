@@ -379,7 +379,7 @@ def delete_queued_song(item_id: str, user: AdminUserWithCsrf, db: DatabaseSessio
                 db,
                 track.id,
                 action="player.song_deleted",
-                reason="관리자가 재생 목록에서 삭제했어요.",
+                reason="재생 목록을 정리하면서 빠졌어요. 다시 듣고 싶으면 새로 신청해 주세요.",
                 admin_id=user.id,
             )
         return enrich_player_status(run_player_command(player.status), db)
