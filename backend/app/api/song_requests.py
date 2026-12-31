@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
@@ -105,6 +105,14 @@ class WithdrawnRequestResponse(BaseModel):
     removed: bool
 
 
+class ClearRequests(BaseModel):
+    request_ids: list[UUID] = Field(min_length=1, max_length=1000)
+
+
+class ClearedRequestsResponse(BaseModel):
+    cleared: int
+
+
 class AdminSongRequestResponse(SongRequestResponse):
     track_id: UUID
     media_original_filename: str | None
@@ -198,6 +206,7 @@ def create_or_resubmit_request(
         existing.reject_reason = None
         existing.reviewed_by = None
         existing.reviewed_at = None
+        existing.is_hidden = False
         existing.created_at = utc_now()
         return existing
     song_request = SongRequest(
@@ -274,10 +283,32 @@ async def list_my_song_requests(user: CurrentUser, db: DatabaseSession):
     requests = db.scalars(
         select(SongRequest)
         .options(selectinload(SongRequest.track))
-        .where(SongRequest.user_id == user.id)
+        .where(SongRequest.user_id == user.id, SongRequest.is_hidden.is_(False))
         .order_by(SongRequest.created_at.desc())
     ).all()
     return [response_from_model(item) for item in requests]
+
+
+@router.post("/me/clear", response_model=ClearedRequestsResponse)
+async def clear_my_finished_requests(
+    payload: ClearRequests, user: UserWithCsrf, db: DatabaseSession
+):
+    """빠졌거나 반려된 내 신청을 내 목록에서만 지움. 관리자의 기록은 남김.
+
+    화면에 보이던 신청만 받아서, 그사이 새로 반려된 신청을 못 보고 지우지 않게 함.
+    """
+    cleared = db.execute(
+        update(SongRequest)
+        .where(
+            SongRequest.id.in_(payload.request_ids),
+            SongRequest.user_id == user.id,
+            SongRequest.status == RequestStatus.REJECTED,
+            SongRequest.is_hidden.is_(False),
+        )
+        .values(is_hidden=True)
+    ).rowcount
+    db.commit()
+    return ClearedRequestsResponse(cleared=cleared)
 
 
 @router.get("/community", response_model=list[CommunitySongRequestResponse])

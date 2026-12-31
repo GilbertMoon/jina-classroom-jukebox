@@ -186,8 +186,53 @@ function makeWithdraw(item) {
   return button;
 }
 
+/* 빠졌거나 반려된 신청을 내 목록에서만 지우기 */
+const finishedBar = document.querySelector("#finished-bar");
+const finishedSummary = document.querySelector("#finished-summary");
+const clearFinishedButton = document.querySelector("#clear-finished-button");
+let finishedRequests = [];
+
+async function clearFinished(items, button) {
+  button.disabled = true;
+  try {
+    const { cleared } = await apiRequest("/api/requests/me/clear", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request_ids: items.map((item) => item.id) }),
+    });
+    // 그사이 관리자가 다시 넣은 노래는 지우지 않고 남음
+    if (!cleared) showMessage("다시 재생 목록에 들어간 노래라서 지우지 않았어요.", "success");
+    else if (items.length === 1) showMessage(`'${items[0].title}' 노래를 목록에서 지웠어요.`, "success");
+    else showMessage(`${cleared}곡을 목록에서 지웠어요.`, "success");
+    await loadRequests();
+  } catch (error) {
+    showMessage(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function describeFinished(items) {
+  const removed = items.filter((item) => item.taken_off).length;
+  const rejected = items.length - removed;
+  return [removed && `빠진 노래 ${removed}곡`, rejected && `반려된 신청 ${rejected}곡`].filter(Boolean).join(" · ");
+}
+
+function renderFinishedBar(items) {
+  finishedRequests = items.filter((item) => item.status === "REJECTED");
+  finishedBar.hidden = !finishedRequests.length;
+  finishedSummary.textContent = describeFinished(finishedRequests);
+}
+
+clearFinishedButton.addEventListener("click", () => {
+  const items = finishedRequests;
+  if (!window.confirm(`내 신청 목록에서 지울까요?\n${describeFinished(items)}\n\n승인을 기다리거나 재생 목록에 있는 노래는 그대로 있어요.\n지운 노래를 다시 듣고 싶으면 새로 신청하면 돼요.`)) return;
+  clearFinished(items, clearFinishedButton);
+});
+
 function renderRequests(items) {
   updateCount("mine", items.length);
+  renderFinishedBar(items);
   if (!items.length) {
     list.replaceChildren(makeEmpty("music-note-beamed", "아직 신청한 노래가 없어요. 위에서 첫 곡을 신청해 보세요!"));
     return;
@@ -229,6 +274,11 @@ function renderRequests(items) {
       body.append(cancel);
     }
     if (item.status === "APPROVED") body.append(makeWithdraw(item));
+    if (item.status === "REJECTED") {
+      const clear = makeButton("btn btn-sm btn-outline-secondary mt-2 d-flex", "eraser-fill", "목록에서 지우기");
+      clear.addEventListener("click", () => clearFinished([item], clear));
+      body.append(clear);
+    }
     if (body.childElementCount) card.append(body);
     return card;
   }));

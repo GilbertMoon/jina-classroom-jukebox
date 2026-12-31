@@ -120,7 +120,7 @@ def test_songs_deleted_before_the_update_become_removed_songs(
     url = f"sqlite+pysqlite:///{(tmp_path / 'removed.db').as_posix()}"
     monkeypatch.setenv("DATABASE_URL", url)
     config = Config("alembic.ini")
-    command.upgrade(config, "0011_student_password_reset")
+    command.upgrade(config, "head")
     engine = create_engine(url)
     reasons = ["관리자가 재생 목록에서 삭제했어요.", "수업에 맞지 않음"]
     with Session(engine) as session:
@@ -135,6 +135,8 @@ def test_songs_deleted_before_the_update_become_removed_songs(
             ))
         session.commit()
 
+    # 0012 이전으로 돌아갔다가 다시 올려서, 옛 문구가 남아 있던 DB 를 만듦
+    command.downgrade(config, "0011_student_password_reset")
     command.upgrade(config, "head")
     with Session(engine) as session:
         deleted, rejected = (
