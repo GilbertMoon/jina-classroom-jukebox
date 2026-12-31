@@ -11,11 +11,17 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
-from backend.app.api.song_requests import ReviewDecision, ReviewSongRequest, apply_song_review
+from backend.app.api.song_requests import (
+    ReviewDecision,
+    ReviewSongRequest,
+    apply_song_review,
+    start_download,
+)
+from backend.app.config import is_ytdlp_enabled
 from backend.app.database import SessionLocal
 from backend.app.models import SongRequest, User
 from backend.app.models.entities import MediaStatus, RequestStatus, UserRole
-from backend.app.services.slack import send_slack_message
+from backend.app.services.slack import approval_button, send_slack_message
 
 router = APIRouter(prefix="/api/slack", tags=["Slack"])
 logger = logging.getLogger(__name__)
@@ -34,10 +40,28 @@ def approval_result(song: SongRequest) -> str:
     elif track.media_status == MediaStatus.PROCESSING:
         status = "음원 다운로드 중"
     elif track.media_error or track.media_status == MediaStatus.FAILED:
-        status = "음원 다운로드 실패 · 관리자 페이지에서 확인해 주세요."
+        status = "음원 다운로드 실패 · 계속 안 되면 관리자 페이지에서 확인해 주세요."
     else:
         status = "음원 등록 대기 중"
     return approval_message(song, status)
+
+
+def can_fetch_audio(song: SongRequest) -> bool:
+    """Whether an approved song still waits for audio that the server can download."""
+    track = song.track
+    return (
+        is_ytdlp_enabled()
+        and track.media_status not in (MediaStatus.READY, MediaStatus.PROCESSING)
+        and track.media_path is None
+        and track.source_url is not None
+    )
+
+
+def find_approved(db, request_id: UUID, requested_at: datetime) -> SongRequest | None:
+    song = db.get(SongRequest, request_id)
+    if song is None or song.created_at != requested_at or song.status != RequestStatus.APPROVED:
+        return None
+    return song
 
 
 async def approve_in_background(
@@ -58,37 +82,52 @@ async def approve_in_background(
             if exc.status_code not in (404, 409):
                 raise
             db.rollback()
+            # Already approved here or on the website, but its audio may still be missing.
+            waiting = find_approved(db, request_id, requested_at)
+            downloading = waiting is not None and start_download(
+                db, waiting.track_id, admin, tasks
+            )
         else:
-            if review.media_status == MediaStatus.PROCESSING and tasks.tasks:
-                await update_approval_message(
-                    channel,
-                    message_ts,
-                    approval_message(db.get(SongRequest, request_id), "음원 다운로드 중"),
-                )
+            downloading = review.media_status == MediaStatus.PROCESSING and bool(tasks.tasks)
+        if downloading:
+            await update_approval_message(
+                channel,
+                message_ts,
+                approval_message(db.get(SongRequest, request_id), "음원 다운로드 중"),
+            )
 
         # Re-read after the normal web review tasks, including on duplicate clicks.
         await tasks()
         db.expire_all()
-        song_request = db.get(SongRequest, request_id)
-        if (
-            song_request is not None
-            and song_request.created_at == requested_at
-            and song_request.status == RequestStatus.APPROVED
-        ):
+        song_request = find_approved(db, request_id, requested_at)
+        if song_request is not None:
             result = approval_result(song_request)
+            can_retry = can_fetch_audio(song_request)
         else:
             result = "이미 처리됐거나 더 이상 승인 대기 중인 신청곡이 아니에요."
+            can_retry = False
 
-    await update_approval_message(channel, message_ts, result)
+    await update_approval_message(
+        channel,
+        message_ts,
+        result,
+        approval_button("음원 다시 받기", f"{request_id}|{requested_at.isoformat()}")
+        if can_retry else None,
+    )
 
 
-async def update_approval_message(channel: str, message_ts: str, result: str) -> None:
+async def update_approval_message(
+    channel: str, message_ts: str, result: str, button: dict | None = None
+) -> None:
+    blocks = [{"type": "section", "text": {"type": "plain_text", "text": result}}]
+    if button is not None:
+        blocks.append(button)
     await run_in_threadpool(send_slack_message, "chat.update", {
         "channel": channel,
         "ts": message_ts,
         "text": result,
         "mrkdwn": False,
-        "blocks": [{"type": "section", "text": {"type": "plain_text", "text": result}}],
+        "blocks": blocks,
     })
 
 

@@ -606,6 +606,16 @@ async def review_song_request(
     return await apply_song_review(request_id, payload, user, db, background_tasks)
 
 
+def start_download(
+    db: DatabaseSession, track_id: UUID, user: User, background_tasks: BackgroundTasks
+) -> bool:
+    """Fetch the audio of an approved song after the answer, unless someone already does."""
+    if not (is_ytdlp_enabled() and claim_for_download(db, track_id)):
+        return False
+    background_tasks.add_task(download_after_approval, db, track_id, user)
+    return True
+
+
 async def apply_song_review(
     request_id: UUID,
     payload: ReviewSongRequest,
@@ -709,13 +719,10 @@ async def apply_song_review(
         placed: PlacedTrack = await run_in_threadpool(place_ready_track, db, track_id, user.id)
         response.playlist_name = placed.playlist_name
         response.in_request_line = placed.in_request_line
-    elif (
-        response.status == RequestStatus.APPROVED
-        and is_ytdlp_enabled()
-        and claim_for_download(db, track_id)
+    elif response.status == RequestStatus.APPROVED and start_download(
+        db, track_id, user, background_tasks
     ):
         # 승인은 이미 저장됐으므로 여기서 문제가 생겨도 곡은 음원 등록 대기에 남음
         response.media_status = MediaStatus.PROCESSING
         response.media_error = None
-        background_tasks.add_task(download_after_approval, db, track_id, user)
     return response
