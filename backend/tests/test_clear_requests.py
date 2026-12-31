@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from backend.app.models import SongRequest, Track, User
 from backend.app.models.entities import RequestStatus
-from backend.tests.test_main import isolated_database  # noqa: F401
+from backend.tests.test_main import approve_request, isolated_database  # noqa: F401
 from backend.tests.test_song_queue import (
     add_playlist,
     add_request,
@@ -83,6 +83,34 @@ def test_other_people_cannot_clear_my_requests() -> None:
     assert others == [{"cleared": 0}, {"cleared": 0}]
     assert nothing.status_code == 422
     assert left == ["A"]
+
+
+def test_removed_song_is_requested_again_with_its_old_memo() -> None:
+    songs = add_playlist(["A", "B"])
+    add_request(songs["A"])
+    with session() as db:
+        db.get(Track, songs["A"]).youtube_video_id = "dQw4w9WgXcQ"
+        db.get(Track, songs["A"]).source_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        db.scalar(select(SongRequest)).comment = "점심에 틀어 주세요"
+        db.commit()
+
+    async def scenario():
+        async with as_student() as student, as_admin() as admin:
+            await admin.post(f"/api/playlists/{songs['playlist']}/play")
+            assert (await admin.delete(f"/api/player/queue/{songs['A']}")).status_code == 200
+            removed = (await student.get("/api/requests/me")).json()[0]
+            fields = ("youtube_url", "title", "artist_or_channel", "comment")
+            again = await student.post("/api/requests", json={key: removed[key] for key in fields})
+            approved = await approve_request(admin, admin.headers["X-CSRF-Token"], again.json()["id"])
+            return removed, again, approved, (await student.get("/api/requests/me")).json()
+
+    removed, again, approved, mine = asyncio.run(scenario())
+    assert removed["taken_off"] is True
+    assert (again.status_code, again.json()["status"], again.json()["taken_off"]) == (201, "PENDING", False)
+    assert again.json()["comment"] == "점심에 틀어 주세요"
+    # 음원이 남아 있어서 승인하면 바로 나올 수 있음
+    assert approved["media_status"] == "READY"
+    assert [item["status"] for item in mine] == ["APPROVED"]
 
 
 def test_cleared_song_comes_back_when_restored_or_requested_again() -> None:

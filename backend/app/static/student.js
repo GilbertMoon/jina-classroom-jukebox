@@ -186,6 +186,32 @@ function makeWithdraw(item) {
   return button;
 }
 
+/* 빠진 노래를 주소를 다시 넣지 않고 신청하기. 전에 적은 메모도 그대로 보냄 */
+function makeRequestAgain(item) {
+  const button = makeButton("btn btn-sm btn-primary", "arrow-repeat", "재신청하기");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await apiRequest("/api/requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          youtube_url: item.youtube_url,
+          title: item.title,
+          artist_or_channel: item.artist_or_channel,
+          comment: item.comment,
+        }),
+      });
+      showMessage(`'${item.title}' 노래를 다시 신청했어요. 승인되면 재생 목록에 들어가요.`, "success");
+      await Promise.all([loadRequests(), loadCommunityRequests()]);
+    } catch (error) {
+      showMessage(error.message);
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
 /* 빠졌거나 반려된 신청을 내 목록에서만 지우기 */
 const finishedBar = document.querySelector("#finished-bar");
 const finishedSummary = document.querySelector("#finished-summary");
@@ -275,9 +301,13 @@ function renderRequests(items) {
     }
     if (item.status === "APPROVED") body.append(makeWithdraw(item));
     if (item.status === "REJECTED") {
-      const clear = makeButton("btn btn-sm btn-outline-secondary mt-2 d-flex", "eraser-fill", "목록에서 지우기");
+      const actions = document.createElement("div");
+      actions.className = "d-flex flex-wrap gap-2 mt-2";
+      if (item.taken_off && item.youtube_url) actions.append(makeRequestAgain(item));
+      const clear = makeButton("btn btn-sm btn-outline-secondary", "eraser-fill", "목록에서 지우기");
       clear.addEventListener("click", () => clearFinished([item], clear));
-      body.append(clear);
+      actions.append(clear);
+      body.append(actions);
     }
     if (body.childElementCount) card.append(body);
     return card;
