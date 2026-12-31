@@ -206,6 +206,7 @@ def reinstate_song(track_id: UUID, user: AdminUserWithCsrf, db: DatabaseSession)
             item.reviewed_at = reviewed_at
             item.reviewed_by = user.id
             item.reject_reason = None
+            item.is_hidden = False
         track.media_status = MediaStatus.READY if track.media_path else MediaStatus.PENDING_ACQUISITION
         if track.media_path:
             track.media_error = None

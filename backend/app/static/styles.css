@@ -732,6 +732,19 @@ input[type="time"]::-webkit-calendar-picker-indicator { filter: invert(0.75); }
 .item-note.is-danger { background: rgba(248, 113, 113, 0.1); color: #fca5a5; }
 .item-note.is-danger .bi { color: var(--red); }
 
+/* 내 신청에서 끝난 노래 지우기 */
+.finished-bar {
+  align-items: center;
+  color: var(--text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.finished-bar[hidden] { display: none; }
+
 .item-link {
   align-items: center;
   color: var(--text-muted);
